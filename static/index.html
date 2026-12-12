@@ -188,10 +188,27 @@
       <button onclick="plyTo(S.stones.length)" title="终盘 (End)">⏭</button>
       <span style="color:var(--dim2);font-size:11px" id="plyHint"></span>
     </div>
+    <!-- 探针结果: 只在「探针」模式下点过点之后出现 -->
+    <div id="probeBox" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;
+         background:#0b1a2e;border:1px solid #1d4e6e">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span style="font-size:11px;color:var(--dim2)">🔬 探针</span>
+        <b id="prPoint" style="font-size:15px;color:#7dd3fc;font-variant-numeric:tabular-nums">–</b>
+        <span id="prP" style="font-size:12.5px;font-variant-numeric:tabular-nums">–</span>
+        <span id="prRank" style="font-size:12px;color:var(--dim2)">–</span>
+        <span id="prV" style="font-size:12px;color:var(--dim2)">–</span>
+        <span class="spacer"></span>
+        <button class="mini2" onclick="probeSim()" id="prSimBtn" title="在这个局面上独立跑一次搜索，看该点的 N/Q">跑 <span id="prSimN">200</span> sim 看 Q</button>
+        <button class="mini2" onclick="boostAddProbe()" id="prAddBtn" style="color:#7dd3fc">＋ 加成这个点</button>
+        <button class="mini2" onclick="probeClose()">✕</button>
+      </div>
+      <div id="prMsg" style="font-size:11px;color:var(--dim2);margin-top:5px"></div>
+    </div>
     <canvas id="board" width="500" height="500"></canvas>
     <div class="row" style="margin-top:8px">
       <button id="mSetup" class="on" onclick="setMode('setup')">摆谱</button>
       <button id="mPick" onclick="setMode('pick')">选点</button>
+      <button id="mProbe" onclick="setMode('probe')" title="点任意点 → 查这个局面下该点的 policy 先验(不搜索, ~10ms)">🔬 探针</button>
       <span style="width:8px"></span>
       <label class="chk">轮到 <select id="selPlayer" onchange="onPlayerChange()">
         <option value="1">黑 ●</option><option value="-1">白 ○</option></select></label>
@@ -292,6 +309,26 @@
 
   <!-- ── 右: 候选 + 公式 ── -->
   <section style="display:flex;flex-direction:column;gap:12px">
+    <div class="card" id="boostCard">
+      <h2>先验加成 <span class="hint" id="boostHint">人工给 policy 加点预算</span></h2>
+      <div style="font-size:10.5px;color:var(--dim2);margin:-4px 0 6px">
+        pi′ = (1−Σw)·pi + Σ wᵢ·eᵢ，Σw ≤ 0.95。只改<b>根节点</b>的先验，search 里其余一律走原版代码。
+      </div>
+      <div class="row" style="margin-bottom:6px">
+        <label class="chk">新点权重 <input id="boostW" type="number" value="0.30" min="0.01" max="0.95" step="0.05" style="width:62px"></label>
+        <button class="mini2" onclick="boostAddSel()" title="把当前选中点加进列表">＋ 加选中点</button>
+        <span class="spacer"></span>
+        <span id="boostSum" style="font-size:11px;color:var(--dim2);font-variant-numeric:tabular-nums">Σw = 0</span>
+      </div>
+      <div id="boostBody" style="font-size:11.5px"></div>
+      <div class="row" style="margin-top:7px">
+        <button class="primary" onclick="analyze()" id="btnRunBoost">带加成分析</button>
+        <button class="mini2" onclick="boostClear()">清空</button>
+        <span class="spacer"></span>
+        <span id="boostEcho" style="font-size:10.5px;color:var(--dim2)"></span>
+      </div>
+    </div>
+
     <div class="card">
       <h2>候选点 <span class="hint" id="candHint">点行看公式</span></h2>
       <div style="font-size:10.5px;color:var(--dim2);margin:-4px 0 6px">
@@ -451,6 +488,8 @@ const S = {
   sim: 50, k: 0, sel: null, D: null, playing: null, tau: 0, frame: null, frameTimer: null,
   sort: [{ k: 'q', dir: -1 }, { k: 'p', dir: -1 }, { k: 'n', dir: -1 }],  // 默认 Q↓ → P↓ → N↓
   answer: null, posName: null, posList: [],
+  boost: [],                    // 人工先验加成点 [{r,c,w}]，只作用于根节点
+  probe: null,                  // 单点探针结果 {r,c,data,v}
 };
 
 const $ = id => document.getElementById(id);
@@ -675,6 +714,22 @@ function drawMain() {
     });
   }
 
+  // 人工加成点: 青色方框 + 权重(和热力圆区分开)
+  if (S.boost.length && !S.node) {
+    S.boost.forEach(b => {
+      const x = SP + b.c * SC, y = SP + b.r * SC, h = SC * .44;
+      ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 2.2;
+      ctx.strokeRect(x - h, y - h, h * 2, h * 2);
+      ctx.fillStyle = '#082f49'; ctx.font = 'bold 9px ui-monospace,monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const t = 'w' + b.w.toFixed(2), w2 = ctx.measureText(t).width + 4;
+      ctx.fillStyle = 'rgba(125,211,252,.92)';
+      ctx.fillRect(x - w2 / 2, y + h - 1, w2, 10);
+      ctx.fillStyle = '#082f49';
+      ctx.fillText(t, x, y + h + 4);
+    });
+  }
+
   // 选中
   if (S.sel) {
     const [r, c] = S.sel;
@@ -733,6 +788,11 @@ function drawMini(id, kind) {
   if (S.sel) {
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4;
     ctx.strokeRect(sp + S.sel[1] * sc - sc * .46, sp + S.sel[0] * sc - sc * .46, sc * .92, sc * .92);
+  }
+  // 加成点只在 policy 图上标(其他两张图跟先验无关)
+  if (kind === 'policy' && S.boost.length) {
+    ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 1.6;
+    S.boost.forEach(b => ctx.strokeRect(sp + b.c * sc - sc * .46, sp + b.r * sc - sc * .46, sc * .92, sc * .92));
   }
   // 文案
   if (!S.D) { $('tPolicy').textContent = $('tVisit').textContent = $('tQ').textContent = '–'; return; }
@@ -1799,7 +1859,7 @@ function drawCurve() {
 function renderAll() {
   drawMain(); drawMini('cPolicy', 'policy'); drawMini('cVisit', 'visits'); drawMini('cQ', 'q');
   renderCand(); renderFormula(); renderSim(); renderObs(); renderOut(); drawCurve(); renderTree();
-  renderPathCurves(); updatePosBar(); updatePlyBar();
+  renderPathCurves(); updatePosBar(); updatePlyBar(); renderBoost();
   if (zoomOn) drawZoom(S.zoomKind || 'policy');
   if (S.node) {
     $('kLabel').textContent = '节点视图（不可回放）';
@@ -1822,7 +1882,9 @@ function setMode(m) {
   S.mode = m;
   $('mSetup').classList.toggle('on', m === 'setup');
   $('mPick').classList.toggle('on', m === 'pick');
+  $('mProbe').classList.toggle('on', m === 'probe');
   $('board').style.cursor = m === 'setup' ? 'crosshair' : 'pointer';
+  if (m !== 'probe' && S.probe) $('probeBox').style.display = 'block';   // 结果留着, 关掉才隐藏
 }
 function setLayer(l) {
   S.layer = l;
@@ -1843,6 +1905,118 @@ function togglePlay() {
   }, 90);
 }
 function pick(r, c) { S.sel = [r, c]; renderAll(); }
+
+/* ══════════════════════════════════════════════════════════════════
+   单点探针: 查「当前局面下这个点的 policy 数值」
+   —— 不跑搜索, 只做一次前向(实测 ~10ms), 所以可以随手点
+   ══════════════════════════════════════════════════════════════════ */
+function probeBody(sim) {
+  const cur = curStones();
+  return {
+    stones: cur.map(s => [s.r, s.c, s.v]),
+    player: S.player,
+    points: S.probe ? [[S.probe.r, S.probe.c]] : [],
+    last_move: cur.length ? [cur[cur.length - 1].r, cur[cur.length - 1].c] : null,
+    sim: sim || 0, topk: 6,
+  };
+}
+async function runProbe(r, c) {
+  S.probe = { r, c };
+  $('probeBox').style.display = 'block';
+  $('prPoint').textContent = coord(r, c);
+  $('prP').textContent = '前向中…'; $('prRank').textContent = ''; $('prV').textContent = '';
+  $('prMsg').textContent = '';
+  try {
+    const R = await fetch('/api/probe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(probeBody(0)),
+    });
+    const d = await R.json();
+    if (!d.ok) { $('prP').textContent = d.error || '探针失败'; return; }
+    if (d.terminal) { $('prP').textContent = d.msg || '终局'; return; }
+    const p = (d.pts || [])[0];
+    if (!p) { $('prP').textContent = '没返回该点'; return; }
+    S.probe.data = p; S.probe.v = d.v;
+    $('prP').innerHTML = p.legal
+      ? `P = <b style="color:#7dd3fc">${p.p.toFixed(4)}</b>`
+      : `<b style="color:#f87171">该点已有子</b>`;
+    $('prRank').textContent = p.legal ? `第 ${p.rank} / ${p.n_legal} 名` : '';
+    $('prV').textContent = `根 v = ${d.v >= 0 ? '+' : ''}${d.v.toFixed(4)}（执${d.player === 1 ? '黑' : '白'}视角）`;
+    $('prSimN').textContent = S.sim;
+    $('prMsg').innerHTML = `先验前 6：` + (d.top || []).map(t =>
+      `<span style="color:${t.r === r && t.c === c ? '#34d399' : 'var(--dim)'}">${t.coord} ${t.p.toFixed(4)}</span>`
+    ).join(' · ') + ` <span style="color:var(--dim2)">· ${d.ms}ms</span>`;
+    S.sel = [r, c];
+    renderAll();
+  } catch (err) { $('prP').textContent = '请求失败: ' + err; }
+}
+async function probeSim() {
+  if (!S.probe) return;
+  const btn = $('prSimBtn'); btn.disabled = true; btn.textContent = '搜索中…';
+  try {
+    const R = await fetch('/api/probe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(probeBody(S.sim)),
+    });
+    const d = await R.json();
+    if (!d.ok) { $('prMsg').textContent = d.error || '失败'; return; }
+    const p = (d.pts || [])[0];
+    if (p && p.n != null) {
+      $('prMsg').innerHTML = `${S.sim} sim 后：<b style="color:#34d399">N = ${p.n}</b>`
+        + `（N 名次 ${p.rank_n || '未进前 N'}）· <b style="color:#fbbf24">Q = ${p.q >= 0 ? '+' : ''}${p.q.toFixed(4)}</b>`
+        + ` <span style="color:var(--dim2)">· 先验 P=${p.p.toFixed(4)} 没变 · ${d.ms}ms（${d.ms_per_sim}ms/sim，独立实例，不动主树）</span>`;
+    }
+  } catch (err) { $('prMsg').textContent = '请求失败: ' + err; }
+  finally { btn.disabled = false; btn.innerHTML = `跑 <span id="prSimN">${S.sim}</span> sim 看 Q`; }
+}
+function probeClose() { S.probe = null; $('probeBox').style.display = 'none'; renderAll(); }
+
+/* ══════════════════════════════════════════════════════════════════
+   先验加成: pi′ = (1−Σw)·pi + Σ wᵢ·eᵢ
+   ══════════════════════════════════════════════════════════════════ */
+const boostSum = () => S.boost.reduce((a, b) => a + b.w, 0);
+function boostAdd(r, c, w) {
+  if (viewStones().some(s => s.r === r && s.c === c)) { msg('该点已有子，不能加成'); return; }
+  const i = S.boost.findIndex(b => b.r === r && b.c === c);
+  if (i >= 0) S.boost[i].w = w; else S.boost.push({ r, c, w });
+  renderBoost(); renderAll();
+}
+function boostAddProbe() {
+  if (!S.probe) return;
+  boostAdd(S.probe.r, S.probe.c, parseFloat($('boostW').value) || 0.30);
+  msg(`已加成 ${coord(S.probe.r, S.probe.c)} w=${(parseFloat($('boostW').value) || 0.30).toFixed(2)}`);
+}
+function boostAddSel() {
+  if (!S.sel) { msg('先用「选点」或「探针」点一个点'); return; }
+  boostAdd(S.sel[0], S.sel[1], parseFloat($('boostW').value) || 0.30);
+}
+function boostSetW(i, v) { S.boost[i].w = Math.max(0.01, Math.min(0.95, parseFloat(v) || 0.30)); renderBoost(); renderAll(); }
+function boostDel(i) { S.boost.splice(i, 1); renderBoost(); renderAll(); }
+function boostClear() { S.boost = []; renderBoost(); renderAll(); }
+function renderBoost() {
+  const body = $('boostBody'); if (!body) return;
+  const sum = boostSum();
+  $('boostSum').innerHTML = `Σw = <b style="color:${sum > 0.95 ? '#f87171' : 'var(--fg)'}">${sum.toFixed(2)}</b>`;
+  const raw = S.D ? S.D.policy_raw : null;      // 这盘属于"原始网络先验", 用于预览加了多少
+  if (!S.boost.length) {
+    body.innerHTML = '<span style="color:var(--dim2)">还没有加成点：🔬 探针点一个点 → 「＋ 加成这个点」，或先「选点」再按上面的「＋ 加选中点」</span>';
+    return;
+  }
+  body.innerHTML = S.boost.map((b, i) => {
+    const old = raw ? raw[b.r * N + b.c] : null;
+    const nw = old != null ? (1 - sum) * old + b.w : null;
+    return `<div style="display:flex;align-items:center;gap:6px;padding:3px 0;border-bottom:1px solid #16233a">
+      <b style="color:#7dd3fc;min-width:40px">${coord(b.r, b.c)}</b>
+      <span style="color:var(--dim2);font-variant-numeric:tabular-nums">${old != null ? old.toFixed(4) : '–'}</span>
+      <span style="color:var(--dim2)">→</span>
+      <b style="color:#34d399;font-variant-numeric:tabular-nums">${nw != null ? nw.toFixed(4) : '?'}</b>
+      <span class="spacer"></span>
+      <input type="number" value="${b.w}" min="0.01" max="0.95" step="0.05" style="width:56px"
+             onchange="boostSetW(${i}, this.value)">
+      <button class="mini2" onclick="boostDel(${i})">✕</button>
+    </div>`;
+  }).join('') + (raw ? '' : '<div style="color:var(--dim2);margin-top:4px">（先点一次「分析」拿到原始先验，才能显示 A→B 预览）</div>');
+}
 function syncPlayer() {
   const st = curStones();
   const nb = st.filter(s => s.v === 1).length, nw = st.length - nb;
@@ -1869,7 +2043,7 @@ function plyTo(n) {
   const m = Math.max(0, Math.min(S.stones.length, n | 0));
   if (m === S.ply) { updatePlyBar(); return; }
   if (S.D) { S.D = null; S.k = 0; $('hCheck').className = 'badge'; $('hCheck').textContent = '回放自检 –'; }
-  S.ply = m; S.sel = null; S.node = null; S.nodeStones = null; S.frame = null;
+  S.ply = m; S.sel = null; S.node = null; S.nodeStones = null; S.frame = null; boostPrune();
   updateNodeBar(); syncPlayer(); renderAll(); updatePlyBar();
   if (S.stones.length && m < S.stones.length) msg(`已退到第 ${m} 手（共 ${S.stones.length} 手），点「分析」重算这一手`);
 }
@@ -1884,13 +2058,22 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'End')   { plyTo(S.stones.length); e.preventDefault(); }
 });
 
+/* 局面一变, 加成点若被占就成了废点: 只占 w 的份额却永远选不到 → 直接剔掉 */
+function boostPrune() {
+  if (!S.boost.length) return;
+  const before = S.boost.length;
+  S.boost = S.boost.filter(b => !S.stones.slice(0, S.ply).some(s => s.r === b.r && s.c === b.c));
+  // 提示要留到 analyze 之后: analyze 开头会 msg('') 把这条冲掉
+  if (S.boost.length !== before) S.pruneNote = `局面变了，剔掉 ${before - S.boost.length} 个已被占用的加成点`;
+}
 function undo() {
   if (!S.stones.length) return;
-  S.stones.pop(); S.ply = Math.min(S.ply, S.stones.length); syncPlayer(); S.sel = null; analyze(true);
+  S.stones.pop(); S.ply = Math.min(S.ply, S.stones.length); boostPrune(); syncPlayer(); S.sel = null; analyze(true);
 }
 function clearBoard() {
   S.stones = []; S.ply = 0; S.player = 1; S.sel = null; S.D = null; S.k = 0;
-  S.answer = null; S.posName = null; updatePosBar();
+  S.answer = null; S.posName = null; S.boost = []; S.probe = null;
+  $('probeBox').style.display = 'none'; updatePosBar();
   $('selPlayer').value = '1'; renderAll();
   fetch('/api/reset', { method: 'POST' });
 }
@@ -1909,6 +2092,7 @@ $('board').addEventListener('contextmenu', e => {
 $('board').addEventListener('click', e => {
   const { r, c } = hit(e);
   if (r < 0) return;
+  if (S.mode === 'probe') { runProbe(r, c); return; }   // 探针模式: 点哪查哪(含已占点)
   const occ = viewStones().find(s => s.r === r && s.c === c);
   if (S.mode === 'pick') { if (!occ) pick(r, c); return; }
   if (occ) { pick(r, c); return; }
@@ -1918,7 +2102,7 @@ $('board').addEventListener('click', e => {
   }
   S.stones.push({ r, c, v: S.player, n: S.stones.length + 1 });
   S.ply = S.stones.length;
-  syncPlayer();
+  boostPrune(); syncPlayer();
   if (S.D) analyze(); else renderAll();
 });
 function hit(e) {
@@ -1933,13 +2117,17 @@ function hit(e) {
 }
 
 async function analyze(silent) {
-  msg('');
+  msg(S.pruneNote || ''); S.pruneNote = null;
   $('btnRun').disabled = true; $('btnRun').textContent = '搜索中…';
+  if ($('btnRunBoost')) $('btnRunBoost').disabled = true;
   const cur = curStones();
+  const hasBoost = S.boost.length > 0;
   const body = {
     stones: cur.map(s => [s.r, s.c, s.v]),
     player: S.player, sim: S.sim,
-    noise: $('chkNoise').checked, reuse: $('chkReuse').checked,
+    // 有加成时后端会强制关噪声(根噪声会把刚抬上去的先验冲淡), 这里同步显示
+    noise: hasBoost ? false : $('chkNoise').checked,
+    reuse: hasBoost ? false : $('chkReuse').checked,
     tau: parseFloat($('tauInput').value) || 0,
     c_init: parseFloat($('pCinit').value) || 1.25,
     c_base: parseFloat($('pCbase').value) || 19652,
@@ -1947,6 +2135,7 @@ async function analyze(silent) {
     alpha: parseFloat($('pAlpha').value) || 0.03,
     last_move: cur.length ? [cur[cur.length - 1].r, cur[cur.length - 1].c] : null,
   };
+  if (hasBoost) body.boost = { points: S.boost.map(b => [b.r, b.c]), weights: S.boost.map(b => b.w) };
   try {
     const r = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const D = await r.json();
@@ -1962,11 +2151,23 @@ async function analyze(silent) {
     if (!S.sel || S.stones.some(s => s.r === S.sel[0] && s.c === S.sel[1])) S.sel = D.chosen;
     $('hTime').innerHTML = `${D.ms} ms · ${D.ms_per_sim} ms/sim`;
     const b = $('hCheck');
-    b.className = 'badge ' + (D.selfcheck ? 'ok' : 'no');
-    b.textContent = D.selfcheck ? '回放自检 ✓' : '回放自检 ✗';
+    if (D.boost && D.boost.points && D.boost.points.length) {
+      b.className = 'badge ok';
+      b.textContent = `先验加成 ×${D.boost.points.length}`;
+      $('boostEcho').innerHTML = `上次：` + D.boost.points.map(p =>
+        `${coord(p.r, p.c)} ${p.old.toFixed(4)}→<b style="color:#34d399">${p.new.toFixed(4)}</b>`).join(' · ')
+        + `　Σw=${D.boost.sum_w.toFixed(2)} · 噪声已关`;
+    } else {
+      b.className = 'badge ' + (D.selfcheck ? 'ok' : 'no');
+      b.textContent = D.selfcheck ? '回放自检 ✓' : '回放自检 ✗';
+      if ($('boostEcho')) $('boostEcho').textContent = '';
+    }
     renderAll();
   } catch (err) { msg('请求失败: ' + err); }
-  finally { $('btnRun').disabled = false; $('btnRun').textContent = '分析 (decide)'; }
+  finally {
+    $('btnRun').disabled = false; $('btnRun').textContent = '分析 (decide)';
+    if ($('btnRunBoost')) $('btnRunBoost').disabled = false;
+  }
 }
 
 function playSel() {
@@ -1979,7 +2180,7 @@ function playSel() {
   S.stones.push({ r, c, v: S.player, n: S.stones.length + 1 });
   S.ply = S.stones.length;
   S.player = -S.player; $('selPlayer').value = String(S.player);
-  S.sel = null;
+  S.sel = null; boostPrune();
   analyze();
 }
 function resetTree() { fetch('/api/reset', { method: 'POST' }); msg('树已清空 (agent.reset_mcts)'); }

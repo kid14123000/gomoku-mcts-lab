@@ -256,6 +256,200 @@ def _five_in_row(b):
     return 0
 
 
+# ── 人工先验加成 ──────────────────────────────────────────────────────
+# 语义:  pi' = (1-Σw)·pi + Σ w_i·e_i      (Σw ≤ MAX_BOOST)
+# 单点时就退化成 pi' = (1-w)·pi + w·e_t, 与 tools/oracle_prior.py 同一条公式。
+# 为什么直接在 policy 上抬: search() 的选点只用 self.policy[s] / count / q / valid 四项,
+# 所以在进 search 之前把根节点这四项预置好, 就等于"给这个点加预算", 不用改训练脚本。
+MAX_BOOST = 0.95
+
+
+def _boost_parse(d):
+    """解析请求里的 boost 字段 → ([(r,c,w),...], bad, w_sum_before_clamp)"""
+    raw = d.get('boost') or {}
+    pts = raw.get('points') or []
+    ws = raw.get('weights')
+    if ws is None:
+        ws = [raw.get('w', 0)] * len(pts)
+    elif not isinstance(ws, list):
+        ws = [ws] * len(pts)
+    out, bad = [], []
+    for i, p in enumerate(pts):
+        try:
+            r, c = int(p[0]), int(p[1])
+            w = float(ws[i]) if i < len(ws) else float(raw.get('w') or 0)
+        except Exception:
+            bad.append(str(p))
+            continue
+        if not (0 <= r < N and 0 <= c < N) or not (0.0 < w <= 1.0):
+            bad.append('%s(w=%s)' % (p, w))
+            continue
+        out.append((r, c, w))
+    tot = sum(w for _, _, w in out)
+    if tot > MAX_BOOST:
+        k = MAX_BOOST / tot
+        out = [(r, c, w * k) for r, c, w in out]
+    return out, bad, tot
+
+
+def _boost_apply(pi, boosts):
+    """抬先验 → (pi', applied)。applied 带 old/new, 前端据此画"加了多少"。"""
+    if not boosts:
+        return pi, []
+    tot = sum(w for _, _, w in boosts)
+    phi = pi * (1.0 - tot)
+    for r, c, w in boosts:
+        phi[r, c] += w
+    s = phi.sum()
+    phi = phi / s if s > 0 else pi.copy()
+    applied = [{'r': r, 'c': c, 'w': round(w, 4),
+                'old': round(float(pi[r, c]), 6), 'new': round(float(phi[r, c]), 6)}
+               for r, c, w in boosts]
+    return phi, applied
+
+
+def _preset_root(agent, s, pi, legal):
+    """进 search 之前把根节点四项一次置齐。
+
+    search() 里 s in policy 就直接跳过前向, 转而读 count[s]/q[s]/valid[s];
+    只给 policy 不给 count ⇒ 在 count_sum = self.count[s].sum() 处 KeyError。
+    """
+    agent.policy[s] = pi.astype(np.float32)
+    agent.valid[s] = legal.astype(np.float32)
+    agent.count[s] = np.zeros((N, N), dtype=float)
+    agent.q[s] = np.zeros((N, N), dtype=float)
+    agent.winner[s] = None
+
+
+# ── 单点探针用的独立 agent ────────────────────────────────────────────
+# 走独立实例是为了不污染主树(S.D 的 count/q), 否则"探一个点"会改掉你正在看的那棵树的统计。
+PROBE = {'a': None}
+
+
+def _probe_agent():
+    a = PROBE['a']
+    if a is None:
+        a = mod.AlphaZeroAgent(env=env, kwargs=dict(NET_KW), sim_count=50,
+                               batches=1, batch_size=8, disable_compile=True)
+        a.net.load_state_dict(torch.load(V24_W, map_location='cpu'))
+        a.net.to(mod.device)
+        a.net.eval()
+        PROBE['a'] = a
+        log('probe agent +1 (独立实例, 不污染主树)')
+    return a
+
+
+@app.route('/api/probe', methods=['POST'])
+def probe():
+    """单点/多点探针: 当前局面下这些点的 policy 数值(不搜索, ~3ms);
+    传 sim>0 则额外在这个局面上跑一次独立搜索, 带回该点的 N/Q 与 N 名次。
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    stones = _stones_rcv(d.get('stones') or [])
+    b = _board_from_stones(stones)
+    nb, nw = int((b == 1).sum()), int((b == -1).sum())
+    player = int(d.get('player') or (1 if nb == nw else -1))
+    last_move, lm_src = _resolve_last_move(d, stones)
+    pts = d.get('points') or []
+    sim = max(0, min(int(d.get('sim') or 0), 3000))
+    topk = max(1, min(int(d.get('topk') or 6), 24))
+
+    w5 = _five_in_row(b)
+    if w5:
+        return jsonify({'ok': True, 'terminal': True, 'winner': int(w5), 'player': player,
+                        'msg': '终局：%s五连' % ('黑' if w5 == 1 else '白')})
+
+    canon = (player * b).astype(np.int8)
+    legal = (b == 0)
+    lm_arr = np.array([last_move]) if last_move is not None else None
+
+    with LOCK:
+        t1 = time.time()
+        pis, vs = AGENT.predict(canon[None], last_moves=lm_arr, players=player)
+        pi_all = np.exp(np.asarray(pis[0])).reshape(N, N)      # 网络出的 log 概率 → 概率
+        v_raw = float(np.asarray(vs[0]).reshape(-1)[0])
+        m = pi_all * legal
+        tot = float(m.sum())
+        pi = m / tot if tot > 0 else legal.astype(float) / max(1, int(legal.sum()))
+
+        # 名次: 只在合法点上排(与 policy 棋盘同口径)
+        flat = pi.reshape(-1)
+        order = np.argsort(-flat)
+        rank_of = {}
+        rk = 0
+        for idx in order:
+            r, c = np.unravel_index(int(idx), (N, N))
+            if not legal[r, c]:
+                continue
+            rk += 1
+            rank_of[(int(r), int(c))] = rk
+
+        cnt = q = None
+        if sim > 0:
+            pa = _probe_agent()
+            pa.reset_mcts()
+            pa.sim_count = sim
+            sc = canon.tobytes()
+            _preset_root(pa, sc, pi, legal)
+            loc, _ = pa.decide((b, player), return_prob=True, noise=False, temperature=0.0,
+                               greedy=True, last_move=lm_arr)
+            cnt, q = pa.count[sc], pa.q[sc]
+            norder = np.argsort(-np.asarray(cnt).reshape(-1))
+            rank_n = {}
+            nrk = 0
+            for idx in norder:
+                r, c = np.unravel_index(int(idx), (N, N))
+                if cnt[r, c] <= 0:
+                    continue
+                nrk += 1
+                rank_n[(int(r), int(c))] = nrk
+
+        out_pts = []
+        for p in pts:
+            try:
+                r, c = int(p[0]), int(p[1])
+            except Exception:
+                continue
+            if not (0 <= r < N and 0 <= c < N):
+                continue
+            it = {
+                'r': r, 'c': c, 'coord': coords_of(r, c),
+                'legal': int(legal[r, c]),
+                'p': round(float(pi[r, c]), 6),          # 合法点归一后的先验(与 P 棋盘同口径)
+                'p_raw': round(float(pi_all[r, c]), 6),  # softmax 原值(含非法点)
+                'rank': int(rank_of.get((r, c), 0)),
+                'n_legal': int(legal.sum()),
+            }
+            if sim > 0:
+                it['n'] = int(cnt[r, c])
+                it['q'] = round(float(q[r, c]), 5)
+                it['rank_n'] = int(rank_n.get((r, c), 0))
+            out_pts.append(it)
+
+        top = []
+        for idx in order[:topk]:
+            r, c = np.unravel_index(int(idx), (N, N))
+            if not legal[r, c]:
+                continue
+            top.append({'r': int(r), 'c': int(c), 'coord': coords_of(int(r), int(c)),
+                        'p': round(float(pi[r, c]), 6), 'rank': int(rank_of.get((int(r), int(c)), 0))})
+        out = {
+            'ok': True, 'player': player, 'v': round(v_raw, 5),
+            'last_move': last_move, 'lm_source': lm_src,
+            'sim': sim, 'pts': out_pts, 'top': top,
+            'ms': round((time.time() - t1) * 1000, 1),
+            'ms_per_sim': round((time.time() - t1) * 1000 / max(1, sim), 2) if sim else 0,
+        }
+    log('probe stones=%d player=%+d sim=%d pts=%d -> %s  %.1fms'
+        % (len(stones), player, sim, len(pts),
+           ' '.join('%s P=%.4f #%d' % (p['coord'], p['p'], p['rank']) for p in out_pts), out['ms']))
+    return jsonify(out)
+
+
+def coords_of(r, c):
+    return 'ABCDEFGHIJKLMNO'[c] + str(N - r)
+
+
 @app.route('/')
 def index():
     return send_file(os.path.join(HERE, 'static', 'index.html'))
@@ -594,6 +788,12 @@ def analyze():
         })
 
     with LOCK:
+        # ── 人工先验加成 ──
+        # 有加成时必须清树: 旧树里已经攒下的 count/q 会把新先验压回去, 抬了等于没抬。
+        boosts, bad_boost, w_sum_raw = _boost_parse(d)
+        if boosts:
+            reuse = False
+            noise = False          # 根噪声会重新混进 pi, 直接把加成冲淡 → 加成模式强制关噪声
         if not reuse:
             AGENT.reset_mcts()
         AGENT.sim_count = sim
@@ -618,6 +818,16 @@ def analyze():
         legal = (b == 0).astype(np.float32)
         pi_show = pi_raw * legal
         pi_show = pi_show / pi_show.sum() if pi_show.sum() > 0 else legal / legal.sum()
+
+        # 抬先验: 只改根节点的 policy, 其余交给原版 search 自己跑
+        applied = []
+        if boosts:
+            pi_used, applied = _boost_apply(pi_show, boosts)
+            _preset_root(AGENT, s, pi_used, legal)
+            log('boost %d 点 Σw=%.2f → %s' % (len(boosts), sum(w for _, _, w in boosts),
+                                              ', '.join('%s %.4f→%.4f' % (coords_of(a['r'], a['c']),
+                                                                          a['old'], a['new'])
+                                                        for a in applied)))
 
         ROOT_STATE['stones'] = _stones_rcv(stones)
         ROOT_STATE['player'] = player
@@ -707,6 +917,11 @@ def analyze():
             'ms_per_sim': round(dt * 1000 / max(1, sim), 2),
             'c': {'c_init': AGENT.c_init, 'c_base': AGENT.c_base,
                   'eps': AGENT.prior_exploration_fraction, 'alpha': mod.DIRICHLET_ALPHA},
+            'reuse': reuse,
+            'boost': {'points': applied, 'bad': bad_boost,
+                      'sum_w': round(sum(w for _, _, w in boosts), 4) if boosts else 0.0,
+                      'sum_w_before_clamp': round(w_sum_raw, 4),
+                      'noise_forced_off': bool(boosts)},
         }
     log('analyze stones=%d player=%+d sim=%d noise=%s reuse=%s ch3=%s(%s) -> %s  %dms (%.1f/sim) selfcheck=%s'
         % (len(stones), player, sim, noise, reuse, last_move, lm_src, out['chosen'],
