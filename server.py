@@ -33,11 +33,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # 优先用仓库自带副本(克隆即可跑); 找不到再回落到本机训练目录(~ 展开, 不写死用户名)
 _HERE_PY = os.path.join(HERE, 'vendor', 'Gomoku-v0_pt_v24.py')
-_HERE_W = os.path.join(HERE, 'weights', 'weights_it361_v24.pt')
+_HERE_W = os.path.join(HERE, 'weights', 'weights_it277_v24.pt')
 _TRAIN_PY = os.path.expanduser('~/AlphaZero_Gomoku_15x15_v24/Gomoku-v0_pt_v24.py')
-# 注意: 默认权重必须与仓库那份同一条训练线(v24c_run1)。旧的 gomoku_checkpoints_v24/ 是另一条线,
-# 同名文件内容不同(实测 it140 两处 tensor 签名不同), 指错会静默换掉整条训练线的基线。
-_TRAIN_W = os.path.expanduser('~/v24d_m4/gomoku_checkpoints_v24/weights_it361_v24.pt')
+# 注意: 默认权重走 v24d_m4 这条线(M4 本机跑的 v24b 变体), 权重文件与
+# ~/AlphaZero_Gomoku_15x15_v24/gomoku_checkpoints_v24/ 以及 v24c_run1 都是**不同**训练线,
+# 同名文件内容不同(实测两个 it140 的 tensor 签名 34ee05fe vs 41e3628b), 指错会静默换掉整条线的基线。
+# 换权重必须先比 tensor 签名(不是 md5/字节数), 再确认 key 集合与形状一致。
+_TRAIN_W = os.path.expanduser('~/v24d_m4/gomoku_checkpoints_v24/weights_it277_v24.pt')
 
 # 棋谱/题目: 默认复用旧项目那份(读写同一个文件, 避免两套数据分叉), 可用 POSITIONS_FILE 覆盖
 _OLD_POS = os.path.expanduser('~/AlphaZero_Gomoku_15x15_v24/web/positions.json')
