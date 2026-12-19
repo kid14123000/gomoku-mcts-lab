@@ -704,6 +704,8 @@ def compare():
     canon = (player * b).astype(np.int8)
     out = []
     with LOCK:
+        # uctie: 选点并列时按 prior 取最大（与 /api/analyze 同口径）。默认开。
+        mod.UCTIE = bool(d.get('uctie', True))
         for p in paths:
             try:
                 a = _agent_for(p)
@@ -731,7 +733,8 @@ def compare():
             })
     log('compare %s sim=%d -> %s' % ([o['name'] for o in out], sim,
                                      [o['chosen'] for o in out]))
-    return jsonify({'ok': True, 'player': player, 'sim': sim, 'last_move': lm, 'lm_source': lm_src, 'items': out})
+    return jsonify({'ok': True, 'player': player, 'sim': sim, 'last_move': lm, 'lm_source': lm_src,
+                    'uctie': bool(getattr(mod, 'UCTIE', True)), 'items': out})
 
 
 @app.route('/api/status')
@@ -803,6 +806,8 @@ def analyze():
         AGENT.c_base = float(d.get('c_base', 19652.))
         AGENT.prior_exploration_fraction = float(d.get('eps', 0.25))
         mod.DIRICHLET_ALPHA = float(d.get('alpha', 0.03))
+        # uctie: 选点并列时按 policy prior 取最大（照抄 v24b 2026-12-19 改动）。默认开。
+        mod.UCTIE = bool(d.get('uctie', True))
 
         canon = (player * b).astype(np.int8)
         s = canon.tobytes()
@@ -918,7 +923,8 @@ def analyze():
             'ms': round(dt * 1000),
             'ms_per_sim': round(dt * 1000 / max(1, sim), 2),
             'c': {'c_init': AGENT.c_init, 'c_base': AGENT.c_base,
-                  'eps': AGENT.prior_exploration_fraction, 'alpha': mod.DIRICHLET_ALPHA},
+                  'eps': AGENT.prior_exploration_fraction, 'alpha': mod.DIRICHLET_ALPHA,
+                  'uctie': bool(getattr(mod, 'UCTIE', True))},
             'reuse': reuse,
             'boost': {'points': applied, 'bad': bad_boost,
                       'sum_w': round(sum(w for _, _, w in boosts), 4) if boosts else 0.0,

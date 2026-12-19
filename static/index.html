@@ -234,6 +234,8 @@
       <button onclick="presetSim(800)">800</button>
       <label class="chk" title="训练口径=开。开: 根先验混 Dirichlet(α)噪声, 只注入一次, 全部 sim 共用">
         <input type="checkbox" id="chkNoise"> 根噪声 <span style="color:var(--dim2)">(训练口径=开)</span></label>
+      <label class="chk" title="并列平局按 policy prior 取最大（v24b 2026-12-19 uctie 改动）。关掉 = 旧行为 numpy argmax 取索引 0 → 容易落到 A15">
+        <input type="checkbox" id="chkUctie" checked> uctie 平局按先验</label>
       <label class="chk" title="同一局内树在回合间保留, 新根已带上一手子树访问数">
         <input type="checkbox" id="chkReuse" checked> 树复用</label>
     </div>
@@ -1150,7 +1152,9 @@ function renderObs() {
   const pr = S.D.prob, mxp = Math.max(...pr);
   const ties = pr.filter(x => Math.abs(x - mxp) < 1e-12).length;
   if (ties > 1) lines.push(`<span class="bad">prob 最高值有 ${ties} 个并列</span> (都只有 1 次访问)
-    → τ=0 的 argmax 退化为"第一个并列点", decide 的选点${S.D.chosen[0] === 0 && S.D.chosen[1] === 0 ? '(A15)' : ''}不代表搜索偏好`);
+    → ${(S.D.c && S.D.c.uctie)
+        ? `uctie 开：并列按 policy prior 取最大，选点 = 并列里先验最高的那个`
+        : `uctie 关：τ=0 的 argmax 退化为"第一个并列点", decide 的选点${S.D.chosen[0] === 0 && S.D.chosen[1] === 0 ? '(A15)' : ''}不代表搜索偏好`}`);
   if (S.D.root.n_pre > 0) lines.push(`树复用: 新根进来已带 <b>${S.D.root.n_pre}</b> 次访问`);
   $('obs').innerHTML = lines.join('<br>');
 }
@@ -1438,6 +1442,7 @@ async function runCmp() {
     const body = {
       stones: S.stones.map(s => [s.r, s.c, s.v]), player: S.player,
       sim: parseInt($('cmpSim').value, 10) || 200,
+      uctie: $('chkUctie').checked,
       last_move: S.stones.length ? [S.stones[S.stones.length - 1].r, S.stones[S.stones.length - 1].c] : null,
       weights: [$('cmpA').value, $('cmpB').value],
     };
@@ -2128,6 +2133,7 @@ async function analyze(silent) {
     // 有加成时后端会强制关噪声(根噪声会把刚抬上去的先验冲淡), 这里同步显示
     noise: hasBoost ? false : $('chkNoise').checked,
     reuse: hasBoost ? false : $('chkReuse').checked,
+    uctie: $('chkUctie').checked,
     tau: parseFloat($('tauInput').value) || 0,
     c_init: parseFloat($('pCinit').value) || 1.25,
     c_base: parseFloat($('pCbase').value) || 19652,

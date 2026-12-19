@@ -120,6 +120,12 @@ def _to_planes(batch_1ch, players=None):
 TEMP_HIGH_MOVES = 16       # 前16手 temperature=1 (2026-08-23 用户拍板: 15x15推荐)
 TEMP_LOW_MOVES = 10        # 保留定义(不再使用, 旧调度废弃)
 DIRICHLET_ALPHA = 0.03     # v2: 固定0.03 (v1是 1/N ≈ 0.0045)
+# ── uctie 开关（照抄 v24b 2026-12-19 改动，默认开）──
+# 语义: 选点出现"完全并列"时，按 policy prior 取最大，而不是 numpy argmax 取索引 0。
+# 为什么: 未访问点 q=0 比"已访问但评估很差"好看 → 并列常发生在一批只访问 1 次的点上，
+#         旧行为会稳定落到索引 0 = A15（(0,0)），在残局里看起来像"白方莫名走 A15"。
+# 关掉它就逐位复现旧行为（无并列时开/关一字不差）。
+UCTIE = True
 REPLAY_POOL_SIZE = 5       # 保留最近5代数据混合训练
 
 # ─────────────────────────────────────────────
@@ -353,7 +359,18 @@ class AlphaZeroAgent:
         # 原因: temp=1e-3 时 exp(log_p/temp)=exp(log_p*1000) 全下溢→soft全0→0/0=NaN 崩溃
         # 语义: 1e-3 本就是"接近贪心", argmax 等价且数值安全
         if temperature <= 1e-2 or greedy:
-            location_index = np.argmax(prob.reshape(-1))
+            if UCTIE:
+                # 2026-12-19 uctie: 平局按 policy prior 取最大（原来 numpy argmax 取索引 0 → A15）
+                _f = prob.reshape(-1)
+                _m = _f.max()
+                _cand = np.where(_f >= _m)[0]
+                if len(_cand) > 1:
+                    _pr = self.policy[s].reshape(-1)
+                    location_index = int(_cand[np.argmax(_pr[_cand])])
+                else:
+                    location_index = int(_cand[0])
+            else:
+                location_index = np.argmax(prob.reshape(-1))
         else:
             # 按 temperature 软化后的分布采样 (temp 较大时 exp 不消失, 安全)
             log_p = np.log(prob + 1e-12)
@@ -538,7 +555,18 @@ class AlphaZeroAgent:
         else:
             prior = self.policy[s]
         ub = np.where(self.valid[s], self.q[s] + coef * prior, np.nan)
-        location_index = np.nanargmax(ub)
+        if UCTIE:
+            # 2026-12-19 uctie: UCB 平局按 prior 取（原来 nanargmax 取索引 0 → A15）
+            _ubf = ub.reshape(-1)
+            _m = np.nanmax(_ubf)
+            _cand = np.where(_ubf >= _m)[0]
+            if len(_cand) > 1:
+                _pp = prior.reshape(-1)
+                location_index = int(_cand[np.argmax(_pp[_cand])])
+            else:
+                location_index = int(_cand[0])
+        else:
+            location_index = np.nanargmax(ub)
         location = np.unravel_index(location_index, board.shape)
 
         (next_board, next_player), _, _, _ = self.env.next_step(

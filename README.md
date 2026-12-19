@@ -382,6 +382,9 @@ POSITIONS_FILE=/path/to/positions.json ./run.sh
 
 - **sim=800 = 训练口径**；默认 50 只为看得清、点得快（CPU 5~8 ms/sim，800 约 6 s）
 - **根噪声默认关**（`训练口径=开`）：开 = 根先验混 `Dirichlet(α=0.03)`、ε=0.25，只注入一次，全部 sim 共用
+- **uctie 默认开**：选点出现完全并列时按 `policy prior` 取最大（照抄 v24b 2026-12-19 改动）。
+  关掉 = 旧行为（`np.argmax` 取索引 0）。实测 `题目:看不见黑活三,2` 200 sim：
+  uctie 关 → **A15**（索引 0）；uctie 开 → **F13**（标注答案之一）。训练侧那次的症状也是白方走 A15
 - `τ` 默认 0（argmax）；训练是 `τ = max(0.05, exp(−(step−4)/8))`
 - **树复用**默认开：实现只在每局开始 `reset_mcts()`，所以回合间子树保留，新根进场就带上一手的访问数
 - 刷新页面 = 新会话，会自动 `reset_mcts()`（否则 ΣN 会莫名翻倍）
@@ -462,7 +465,8 @@ docs/                         # 截图
   **`last_move:[r,c]` 建议显式给**（4 通道的 `ch3`）；漏给会兜底取 `stones[-1]`，响应里用 `lm_source` 标出实际来源。
   可选 `boost:{points:[[r,c],…], weights:[w,…]}`（或统一 `w`）：进 search 前把根先验换成
   `(1−Σw)·pi + Σ wᵢ·eᵢ`（Σw 上限 0.95，超了按比例压）；这种模式**强制 `noise=false` + 强制清树**，
-  响应里 `boost.points` 回执每个点的 `old→new`，`boost.noise_forced_off` 说明噪声被关
+  响应里 `boost.points` 回执每个点的 `old→new`，`boost.noise_forced_off` 说明噪声被关。
+  可选 `uctie`（布尔，**默认 true**）：平局按 prior 取；响应在 `c.uctie` 回执
 - `POST /api/probe` — `{stones, player, last_move, points:[[r,c],…], sim:0, topk:6}`。
   查这些点的**网络先验**（一次前向，10~16ms，不搜索）：`p`（空点归一）/`p_raw`（softmax 原值）/
   `rank`（合法点里的名次）/`n_legal`，外加根 `v` 与前 6 名 `top`。
