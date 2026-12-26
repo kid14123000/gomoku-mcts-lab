@@ -365,6 +365,26 @@
       <div id="qspark" style="margin-top:6px"></div>
     </div>
 
+    <div class="card" id="parCard">
+      <h2>并行 MCTS · 虚拟损失 <span class="hint">同一棵树 · N 线程并发 playout</span></h2>
+      <div style="font-size:10.5px;color:var(--dim2);margin:-4px 0 6px">
+        一个线程在走某条边时，给该子节点挂一个 <b>VL</b>：读它的时候当成“已经走完且输了”——
+        <code>Q_eff=Q+(−1−Q)·frac</code>，<code>N_eff=N+3·vl</code>，<code>frac=3·vl/(3·vl+max(0.25,N))</code>。
+        这样别的线程就被推去别的分支，不会都挤在同一个叶子上。
+      </div>
+      <div class="row" style="margin-bottom:6px">
+        <label class="chk">线程 <select id="parThreads">
+          <option>1</option><option>2</option><option selected>4</option><option>6</option><option>8</option>
+        </select></label>
+        <label class="chk"><input type="checkbox" id="parVL" checked> 挂 VL</label>
+        <label class="chk">sims <input id="parSims" type="number" value="200" min="20" max="2000" step="50" style="width:64px"></label>
+        <button class="primary" onclick="runPar()" id="parBtn">跑一次</button>
+        <button class="mini2" onclick="parCompare()" title="同样 sims 下 vl 关/开 各跑一次">vl 开/关 对照</button>
+      </div>
+      <div id="parMsg" style="font-size:11px;color:var(--dim2)"></div>
+      <div id="parBody" style="font-size:11px;margin-top:4px"></div>
+    </div>
+
   </section>
 </div>
 
@@ -2190,6 +2210,133 @@ function playSel() {
   analyze();
 }
 function resetTree() { fetch('/api/reset', { method: 'POST' }); msg('树已清空 (agent.reset_mcts)'); }
+
+/* ══════════════════════════════════════════════════════════════════
+   并行 MCTS + 虚拟损失（演示层）
+   —— 同一棵树、N 个线程并发 playout；后端 /api/parallel 用 tools/parallel_mcts_demo.py
+   ══════════════════════════════════════════════════════════════════ */
+S.par = null;
+
+function parPost(sims, threads, vl) {
+  const cur = curStones();
+  return fetch('/api/parallel', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      stones: cur.map(s => [s.r, s.c, s.v]), player: S.player,
+      sims, threads, vl,
+      last_move: cur.length ? [cur[cur.length - 1].r, cur[cur.length - 1].c] : null,
+    }),
+  }).then(r => r.json());
+}
+
+async function parRunOne(sims, threads, vl) {
+  const t0 = performance.now();
+  const r = await parPost(sims, threads, vl);
+  r._wall = Math.round(performance.now() - t0);
+  return r;
+}
+
+async function runPar() {
+  const sims = Math.max(10, parseInt($('parSims').value, 10) || 200);
+  const threads = parseInt($('parThreads').value, 10) || 4;
+  const vl = $('parVL').checked;
+  $('parBtn').disabled = true; $('parBtn').textContent = '并行搜索中…';
+  $('parMsg').textContent = `跑 ${threads} 线程 · vl=${vl ? 1 : 0} · ${sims} sims…`;
+  if ($('parBody')) $('parBody').innerHTML = '';
+  try {
+    const r = await parRunOne(sims, threads, vl);
+    if (!r.ok) { $('parMsg').textContent = r.error || (r.msg || '失败'); return; }
+    S.par = r; renderPar();
+    $('parMsg').textContent = '';
+  } catch (e) { $('parMsg').textContent = '请求失败: ' + e; }
+  finally { $('parBtn').disabled = false; $('parBtn').textContent = '跑一次'; }
+}
+
+async function parCompare() {
+  // 同样 sims：先 vl=0 再 vl=1（vl=0 在多线程下会忙等，所以把 sims 压到 ≤100）
+  const sims = Math.min(100, Math.max(10, parseInt($('parSims').value, 10) || 200));
+  const threads = parseInt($('parThreads').value, 10) || 4;
+  $('parBtn').disabled = true; $('parBtn').textContent = '对照中…';
+  const out = [];
+  try {
+    for (const vl of [false, true]) {
+      $('parMsg').textContent = `跑 ${threads} 线程 · vl=${vl ? 1 : 0} · ${sims} sims…`;
+      const r = await parRunOne(sims, threads, vl);
+      if (!r.ok) { $('parMsg').textContent = r.error || '失败'; return; }
+      out.push(r);
+    }
+    S.par = out[out.length - 1]; S.parCmp = out; renderPar();
+    $('parMsg').textContent = '';
+  } catch (e) { $('parMsg').textContent = '请求失败: ' + e; }
+  finally { $('parBtn').disabled = false; $('parBtn').textContent = '跑一次'; }
+}
+
+function renderPar() {
+  const body = $('parBody'); if (!body) return;
+  const cmp = S.parCmp || [];
+  const r = S.par;
+  if (!r) { body.innerHTML = ''; return; }
+  let h = '';
+  if (cmp.length === 2) {
+    const [a, b] = cmp;
+    h += `<table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr>
+      <th style="text-align:left">同局面 · ${r.sims} sims</th><th>vl=0</th><th>vl=1</th></tr></thead><tbody>
+      <tr><td>吞吐 sim/s</td><td style="text-align:right;color:${a.sim_per_s < b.sim_per_s ? 'var(--dim)' : 'var(--fg)'}">${a.sim_per_s.toFixed(1)}</td>
+          <td style="text-align:right;color:#34d399"><b>${b.sim_per_s.toFixed(1)}</b></td></tr>
+      <tr><td>耗时 ms</td><td style="text-align:right">${a.ms}</td><td style="text-align:right">${b.ms}</td></tr>
+      <tr><td>aborts（抢同一叶子重试）</td><td style="text-align:right;color:#f87171">${a.aborts}</td><td style="text-align:right">${b.aborts}</td></tr>
+      <tr><td>collisions（撞上别人 VL>0 的边）</td><td style="text-align:right">${a.collisions}</td><td style="text-align:right">${b.collisions}</td></tr>
+      <tr><td>vlmax（单节点最大 VL）</td><td style="text-align:right">${a.vl_seen_max}</td><td style="text-align:right">${b.vl_seen_max}</td></tr>
+      <tr><td>top1 占比 / 熵</td><td style="text-align:right">${(a.top1_share*100).toFixed(1)}% · ${a.entropy}</td>
+          <td style="text-align:right">${(b.top1_share*100).toFixed(1)}% · ${b.entropy}</td></tr>
+    </tbody></table>
+    <div style="color:var(--dim2);margin:4px 0 6px">同样 ${r.threads} 线程：不挂 VL 时线程全挤在一个叶子上（aborts 暴涨、吞吐塌），挂上 VL 后被公式摊开</div>`;
+  } else {
+    h += `<div style="font-variant-numeric:tabular-nums">
+      <b style="color:#7dd3fc">${r.threads} 线程 · VL ${r.vl ? '开' : '关'} · ${r.sims} sims</b>
+      → <b style="color:#34d399">${r.sim_per_s.toFixed(1)} sim/s</b>（${r.ms} ms）
+      · aborts <b style="color:${r.aborts ? '#f87171' : 'var(--dim)'}">${r.aborts}</b>
+      · collisions ${r.collisions} · vlmax ${r.vl_seen_max} · nodes ${r.nodes}
+      · top1 ${r.top1} (${(r.top1_share*100).toFixed(1)}%) · 熵 ${r.entropy}
+    </div>`;
+  }
+  // 根层数值（搜索结束时 VL 都已撤销，所以 vl 列为 0，puct 是最终值）
+  // ⚠️ 后端按 PUCT 排的：it536 这代 Q 很负，未访问点 (Q=0) 会假性排在最前 → 这里按访问数排
+  const rows = (r.rows || []).slice().sort((x, y) => y.n - x.n || y.puct - x.puct).slice(0, 8);
+  if (rows.length) {
+    h += `<div style="margin-top:6px;color:var(--dim2)">根层候选（最终态，VL 已全部撤销）：</div>
+    <table style="width:100%;font-size:10.5px;border-collapse:collapse;font-variant-numeric:tabular-nums">
+    <thead><tr><th style="text-align:left">点</th><th>N</th><th>Q</th><th>prior</th><th>vl</th><th>PUCT</th></tr></thead><tbody>`;
+    rows.forEach(x => {
+      h += `<tr><td>${x.coord}</td><td style="text-align:right">${x.n}</td>
+        <td style="text-align:right">${x.q.toFixed(3)}</td><td style="text-align:right">${x.prior.toFixed(4)}</td>
+        <td style="text-align:right">${x.vl}</td><td style="text-align:right">${x.puct.toFixed(4)}</td></tr>`;
+    });
+    h += '</tbody></table>';
+  }
+  // 中途 VL 现场快照：这才是公式看得见的地方
+  const sn = r.snapshot;
+  if (!sn || !sn.rows || !sn.rows.length) {
+    h += `<div style="margin-top:6px;color:var(--dim2)">（本次没抓到挂起的 VL：${r.threads === 1 ? '1 线程时不会有并发，VL 永远为 0' : '抓拍时刻恰好没有线程在途中'}）</div>`;
+  }
+  if (sn && sn.rows && sn.rows.length) {
+    h += `<div style="margin-top:8px;color:#7dd3fc">中途快照（ΣN=${sn.at}，挂起 VL 合计 ${sn.n_holders}）：公式逐项</div>
+    <table style="width:100%;font-size:10px;border-collapse:collapse;font-variant-numeric:tabular-nums">
+      <tr><th style="text-align:left">点</th><th>vl</th><th>N</th><th>Q</th><th>w_vl</th><th>frac</th><th>Q_eff</th><th>N_eff</th><th>PUCT原</th><th>PUCT→VL</th><th>降</th></tr>`;
+    sn.rows.forEach(x => {
+      h += `<tr><td>${x.coord}</td><td style="text-align:right">${x.vl}</td>
+        <td style="text-align:right">${x.n}</td><td style="text-align:right">${x.q.toFixed(3)}</td>
+        <td style="text-align:right">${x.w_vl}</td><td style="text-align:right">${x.frac.toFixed(3)}</td>
+        <td style="text-align:right;color:#fbbf24">${x.q_eff.toFixed(3)}</td>
+        <td style="text-align:right">${x.n_eff}</td>
+        <td style="text-align:right">${x.puct_no_vl.toFixed(3)}</td>
+        <td style="text-align:right;color:#34d399">${x.puct_vl.toFixed(3)}</td>
+        <td style="text-align:right;color:#f87171">${x.drop.toFixed(3)}</td></tr>`;
+    });
+    h += '</table><div style="color:var(--dim2);margin-top:3px">N 越小被压得越狠（N=1 时 frac≈0.75 → PUCT 掉 ~0.4）——就是把线程从扎堆的点赶走</div>';
+  }
+  body.innerHTML = h;
+}
 
 /* 表头排序 */
 document.querySelectorAll('th[data-k]').forEach(th => th.onclick = (e) => {

@@ -198,6 +198,19 @@ pi′ = (1 − Σw) · pi + Σ wᵢ · eᵢ        Σw ≤ 0.95
 三手（N10 / K9 / K7）都抬到 0.30，11 手强制线全部走对，且白方 Q 从第 5 手起转正
 （−0.94 → +0.886 → +0.892 → +0.920 → +1.000）。命令行版见 `tools/oracle_prior.py`。
 
+## 并行 MCTS 面板（网页版 · 虚拟损失）
+
+右栏最下面那张卡「并行 MCTS · 虚拟损失」。控件：线程 1/2/4/6/8 · `挂 VL` 勾选框 ·
+sims · `跑一次` / `vl 开/关 对照`。走 `POST /api/parallel`，后端调 `tools/parallel_mcts_demo.py`
+（同一棵树、N 线程并发 playout）。
+
+- `跑一次` → 一行吞吐 + 根层候选表（按 N 排）+ **中途快照**（ΣN=sims/2 抓拍一次挂起的 VL，给出
+  `vl / N / Q / w_vl / frac / Q_eff / N_eff / PUCT原 / PUCT→VL / 降`）
+- `vl 开/关 对照` → 同样 sims（自动压到 ≤100）先 vl=0 再 vl=1，出一张两列对照表：
+  吞吐 / 耗时 / aborts / collisions / vlmax / top1 占比·熵
+- 4 线程实测（it277，400 sims）：vl=0 **12.4 sim/s**（aborts 110 万）vs vl=1 **243.3 sim/s**
+- ⚠️ `vl=0` 在多线程下会忙等（线程抢同一个叶子不停 aborts），慢是正常的 —— 这正是要看的现象
+
 ## 四个面板在说什么
 
 | 面板 | 内容 |
@@ -511,6 +524,10 @@ docs/                         # 截图
   `(1−Σw)·pi + Σ wᵢ·eᵢ`（Σw 上限 0.95，超了按比例压）；这种模式**强制 `noise=false` + 强制清树**，
   响应里 `boost.points` 回执每个点的 `old→new`，`boost.noise_forced_off` 说明噪声被关。
   可选 `uctie`（布尔，**默认 true**）：平局按 prior 取；响应在 `c.uctie` 回执
+- `POST /api/parallel` — `{stones, player, last_move, sims, threads(1..8), vl, vl_per_thread, snap}`。
+  同一棵树 + N 线程并发 playout（演示层）：返回 `sim_per_s / ms / aborts / collisions / vl_seen_max /
+  nodes / entropy / top1 / rows`（根层候选，按 PUCT 排）+ `snapshot`（中途 VL 现场，含
+  `q_eff / n_eff / frac / puct_no_vl / puct_vl / drop`）。`vl=false` 时多线程会忙等（aborts 暴涨）
 - `POST /api/probe` — `{stones, player, last_move, points:[[r,c],…], sim:0, topk:6}`。
   查这些点的**网络先验**（一次前向，10~16ms，不搜索）：`p`（空点归一）/`p_raw`（softmax 原值）/
   `rank`（合法点里的名次）/`n_legal`，外加根 `v` 与前 6 名 `top`。

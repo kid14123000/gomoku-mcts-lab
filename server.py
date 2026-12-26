@@ -737,6 +737,71 @@ def compare():
                     'uctie': bool(getattr(mod, 'UCTIE', True)), 'items': out})
 
 
+# ── 并行 MCTS + 虚拟损失 演示接口 ────────────────────────────────────
+# 复用 tools/parallel_mcts_demo.py 里的实现（同一套公式），不在这里重抄一遍。
+PAR = {'mod': None, 'ag': None}
+
+
+def _par_mod():
+    if PAR['mod'] is None:
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location('par_demo', os.path.join(HERE, 'tools', 'parallel_mcts_demo.py'))
+        m = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        PAR['mod'] = m
+    return PAR['mod']
+
+
+def _par_agent():
+    if PAR['ag'] is None:
+        PAR['ag'] = _par_mod().load_agent(V24_W)
+    return PAR['ag']
+
+
+@app.route('/api/parallel', methods=['POST'])
+def parallel():
+    """同一棵树 + N 线程并发 playout 的演示：vl 开/关都能跑，返回吞吐与公式逐项。
+
+    body: {stones, player, last_move, sims, threads, vl, vl_per_thread, snap}
+      snap: 在第 N 次模拟后抓一次「根层 VL 现场」快照；0=不抓
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    stones = _stones_rcv(d.get('stones') or [])
+    b = _board_from_stones(stones)
+    nb, nw = int((b == 1).sum()), int((b == -1).sum())
+    player = int(d.get('player') or (1 if nb == nw else -1))
+    last_move, lm_src = _resolve_last_move(d, stones)
+    sims = max(1, min(int(d.get('sims') or 400), 2000))
+    threads = max(1, min(int(d.get('threads') or 4), 8))
+    vl = bool(d.get('vl', True))
+    vl_pt = float(d.get('vl_per_thread') or 3.0)
+    snap = int(d.get('snap') or 0)
+    if snap <= 0 or snap >= sims:
+        snap = max(1, sims // 2)
+    if _five_in_row(b):
+        return jsonify({'ok': True, 'terminal': True,
+                        'msg': '终局局面：%s五连，不跑搜索' % ('黑' if _five_in_row(b) == 1 else '白')})
+
+    canon = (player * b).astype(np.int8)
+    pm = _par_mod()
+    ag = _par_agent()
+    with LOCK:
+        try:
+            r = pm.run_parallel(ag, canon, last_move, player, sims=sims, threads=threads,
+                                batch=0, vl=vl, vl_per_thread=vl_pt, snap_sims=snap)
+        except Exception as e:
+            log('parallel 失败:', repr(e))
+            return jsonify({'ok': False, 'error': str(e)})
+    r.pop('all_rows', None)
+    r['snap_at'] = snap
+    r['last_move'] = last_move
+    r['lm_source'] = lm_src
+    log('parallel th=%d vl=%s sims=%d -> %.1f sim/s top1=%s H=%.2f aborts=%d coll=%d vlmax=%d'
+        % (threads, vl, sims, r['sim_per_s'], r['top1'], r['entropy'], r['aborts'],
+           r['collisions'], r['vl_seen_max']))
+    return jsonify(r)
+
+
 @app.route('/api/status')
 def status():
     return jsonify({
