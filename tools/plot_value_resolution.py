@@ -62,7 +62,7 @@ for a, p_, c in zip(act, pred, cal):
 ax.set_xlabel('平均预测 p')
 ax.set_ylabel('实际胜率')
 ax.set_title('② 校准：p 分档 vs 实际胜率（ECE %.3f）\n' % w536['ece'] +
-             '预测 0.25 时实际 0.42，预测 0.85 时实际 0.79 —— 比对角线平，概率被压向中间')
+             '预测 0.25 时实际 0.42，预测 0.85 时实际 0.79 —— 比对角线平（预测偏极端）')
 ax.legend(fontsize=8)
 ax.grid(alpha=.3)
 
