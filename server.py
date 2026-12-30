@@ -802,6 +802,214 @@ def parallel():
     return jsonify(r)
 
 
+# ── FPU 研究页（KataGo First Play Urgency）──────────────────────────────
+# KataGo: cpp/search/searchexplorehelpers.cpp:265-321
+#     fpuValue = parentUtility − fpuReductionMax·sqrt(policyProbMassVisited)
+# v24 的未访问子节点 Q 恒 0（= FPU 0，AlphaZero 式）。这里**不改 v24 源码**，
+# 只在外层把"未访问子"的 q 预置成 fpuValue：count=0 首次访问时 q += (v−q)/1 = v
+# 会把它冲掉 ⇒ 预设只影响"第一次选谁"。详见 docs/katago-fpu.md。
+_FPU_AGENTS = {}
+FPU_SNAP_LADDER = [1, 2, 5, 10, 20, 40, 80, 150, 300, 600, 1200]
+
+
+def _fpu_agent(path):
+    a = _FPU_AGENTS.get(path)
+    if a is None:
+        if not os.path.exists(path):
+            raise ValueError('权重不存在: %s' % path)
+        a = mod.AlphaZeroAgent(env=env, kwargs=dict(NET_KW), sim_count=50,
+                               batches=1, batch_size=8, disable_compile=True)
+        a.net.load_state_dict(torch.load(path, map_location='cpu'))
+        a.net.to(mod.device)
+        a.net.eval()
+        _FPU_AGENTS[path] = a
+        log('fpu agent + %s (共 %d)' % (os.path.basename(path), len(_FPU_AGENTS)))
+    return a
+
+
+def _fpu_snap(a, root_s, k):
+    cnt = a.count[root_s] if root_s in a.count else np.zeros((N, N))
+    q = a.q[root_s] if root_s in a.q else np.zeros((N, N))
+    tot = float(cnt.sum())
+    vis = cnt > 0
+    nvis = int(vis.sum())
+    ent = 0.0
+    if tot > 0:
+        p = cnt[vis] / tot
+        ent = float(-(p * np.log(p)).sum())
+    idx = int(np.argmax(cnt.reshape(-1))) if tot > 0 else 0
+    legal = a.valid[root_s] > 0 if root_s in a.valid else np.zeros((N, N), bool)
+    return {
+        'k': int(k),
+        'N': cnt.reshape(-1).astype(int).tolist(),
+        'Q': [round(float(x), 3) for x in q.reshape(-1)],
+        'chosen': [idx // N, idx % N],
+        'top1': round(float(cnt.max() / tot), 4) if tot > 0 else 0.0,
+        'ent': round(ent, 3),
+        'nvis': nvis,
+        'ones': int((cnt == 1).sum()),
+        'unv': int(legal.sum()) - nvis,
+        'preset': int(((cnt == 0) & legal & (q != 0)).sum()),
+        'tot': int(tot),
+    }
+
+
+def _fpu_run_one(a, canon, lm, player, sims, fpu_on, R, root_R, parent_mode, snap_at):
+    """跑一次「手写 sim 循环」的搜索，返回 {snaps, fpu(root 处的 pu/mass/red), P}。
+
+    与 a.decide 的差别：没有噪声、没有温度采样、逐 sim 记账（为了快照）。
+    """
+    a.reset_mcts()
+    root_s = canon.tobytes()
+    nnval = {}
+    root_info = [None]
+    orig = a.search
+
+    def wrapped(board, prior_noise=False, last_move=None, player=None):
+        s = board.tobytes()
+        fresh = s not in a.policy
+        out = orig(board, prior_noise=prior_noise, last_move=last_move, player=player)
+        if fresh:
+            nnval[s] = float(out)
+            return out
+        if not fpu_on or s not in a.count:
+            return out
+        cnt = a.count[s]
+        tot = float(cnt.sum())
+        if tot <= 0:
+            return out
+        valid = a.valid[s]
+        unv = (valid > 0) & (cnt == 0)
+        if not unv.any():
+            return out
+        q = a.q[s]
+        pol = a.policy[s]
+        vis = cnt > 0
+        mass = float(pol[vis].sum())
+        pu = float((cnt * q).sum() / tot)
+        if parent_mode == 'nn':
+            pu = float(nnval.get(s, pu))
+        elif parent_mode == 'blend':
+            vn = float(nnval.get(s, pu))
+            w = min(1.0, mass ** 2.0)
+            pu = w * pu + (1.0 - w) * vn
+        red = (root_R if s == root_s else R) * math.sqrt(max(0.0, mass))
+        q[unv] = pu - red
+        if s == root_s:
+            root_info[0] = {'pu': round(pu, 4), 'mass': round(mass, 4),
+                            'red': round(red, 4), 'n_preset': int(unv.sum())}
+        return out
+
+    snaps = {}
+    a.search = wrapped
+    try:
+        a.search(canon, prior_noise=False, last_move=lm, player=player)     # 展开根
+        for i in range(1, sims + 1):
+            a.search(canon, prior_noise=False, last_move=lm, player=player)
+            if i in snap_at:
+                snaps[i] = _fpu_snap(a, root_s, i)
+    finally:
+        a.search = orig
+    if sims not in snaps:
+        snaps[sims] = _fpu_snap(a, root_s, sims)
+
+    cnt = a.count[root_s] if root_s in a.count else np.zeros((N, N))
+    q = a.q[root_s] if root_s in a.q else np.zeros((N, N))
+    pol = a.policy[root_s] if root_s in a.policy else np.zeros((N, N))
+    tot = float(cnt.sum())
+    vis = cnt > 0
+    coef = (a.c_init + np.log1p((1 + tot) / a.c_base)) * math.sqrt(tot) / (1.0 + cnt)
+    ub = np.where(a.valid[root_s] > 0 if root_s in a.valid else cnt > 0,
+                  q + coef * pol, np.nan)
+    # 根处 FPU 现场（用最终统计重算，给前端公式面板）
+    info = root_info[0] or {}
+    mass = float(pol[vis].sum()) if tot > 0 else 0.0
+    pu = float((cnt * q).sum() / tot) if tot > 0 else 0.0
+    return {
+        'snaps': snaps,
+        'P': [round(float(x), 6) for x in pol.reshape(-1)],
+        'ub': [None if not np.isfinite(x) else round(float(x), 4) for x in ub.reshape(-1)],
+        'fpu_root': {'pu': round(pu, 4), 'mass': round(mass, 4),
+                     'red': round((root_R if fpu_on else 0.0) * math.sqrt(max(0.0, mass)), 4),
+                     'n_preset': int(((cnt == 0) & (a.valid[root_s] > 0) & (q != 0)).sum())
+                     if root_s in a.valid else 0},
+        'recorded': info,
+    }
+
+
+@app.route('/fpu')
+def fpu_page():
+    return send_file(os.path.join(HERE, 'static', 'fpu.html'))
+
+
+@app.route('/api/fpu', methods=['POST'])
+def fpu_run():
+    """FPU 对照：同一局面跑 2~4 个变体（默认 A 基线 / B FPU R / C 仅父值），返回快照。"""
+    d = request.get_json(force=True, silent=True) or {}
+    stones = d.get('stones') or []
+    sim = max(1, min(int(d.get('sim', 120)), 800))
+    R = float(d.get('R', 0.2))
+    root_R = float(d.get('root_R', R))
+    parent_mode = str(d.get('parent_mode') or 'avg')
+    if parent_mode not in ('avg', 'nn', 'blend'):
+        parent_mode = 'avg'
+    wpath = str(d.get('weights') or V24_W)
+    if not os.path.exists(wpath):
+        wpath = V24_W
+    b = _board_from_stones(stones)
+    w5 = _five_in_row(b)
+    if w5:
+        return jsonify({'ok': True, 'terminal': True, 'winner': int(w5),
+                        'msg': '终局局面（%s五连）· 不搜索' % ('黑' if w5 == 1 else '白')})
+    nb, nw = int((b == 1).sum()), int((b == -1).sum())
+    player = int(d.get('player') or (1 if nb == nw else -1))
+    lm, lm_src = _resolve_last_move(d, stones)
+    lm_t = (int(lm[0]), int(lm[1])) if lm is not None else None
+    canon = (player * b).astype(np.int8)
+    root_s = canon.tobytes()
+
+    variants = d.get('variants')
+    if not isinstance(variants, list) or not variants:
+        variants = [
+            {'key': 'base', 'name': '基线 · 未访问=0 (FPU 0)', 'fpu': False, 'R': 0.0, 'root_R': 0.0},
+            {'key': 'fpu', 'name': 'FPU R=%.2f' % R, 'fpu': True, 'R': R, 'root_R': root_R},
+            {'key': 'fpu0', 'name': 'FPU R=0（仅换成父值）', 'fpu': True, 'R': 0.0, 'root_R': 0.0},
+        ]
+    snap_at = set(k for k in FPU_SNAP_LADDER if k < sim) | {sim}
+
+    t0 = time.time()
+    out_v = []
+    with LOCK:
+        a = _fpu_agent(wpath)
+        mod.UCTIE = bool(d.get('uctie', True))
+        a.c_init = float(d.get('c_init', 1.25))
+        a.c_base = float(d.get('c_base', 19652.))
+        for v in variants[:4]:
+            t1 = time.time()
+            r = _fpu_run_one(a, canon, lm_t, player, sim, bool(v.get('fpu', True)),
+                             float(v.get('R', R)), float(v.get('root_R', root_R)),
+                             parent_mode, snap_at)
+            r.update({'key': v.get('key') or 'v', 'name': v.get('name') or '',
+                      'fpu': bool(v.get('fpu', True)), 'R': float(v.get('R', R)),
+                      'root_R': float(v.get('root_R', root_R)),
+                      'ms': round((time.time() - t1) * 1000)})
+            out_v.append(r)
+    out = {
+        'ok': True, 'player': player, 'sim': sim, 'R': R, 'root_R': root_R,
+        'parent_mode': parent_mode, 'last_move': lm, 'lm_source': lm_src,
+        'variants': out_v, 'snap_list': sorted(snap_at),
+        'c': {'c_init': float(d.get('c_init', 1.25)),
+              'c_base': float(d.get('c_base', 19652.)), 'uctie': bool(getattr(mod, 'UCTIE', True))},
+        'weights': os.path.basename(wpath),
+        'ms': round((time.time() - t0) * 1000),
+    }
+    log('fpu sim=%d R=%.2f rootR=%.2f mode=%s -> %s  %dms'
+        % (sim, R, root_R, parent_mode,
+           ' | '.join('%s %s nvis=%d' % (v['key'], coords_of(*v['snaps'][sim]['chosen']),
+                                         v['snaps'][sim]['nvis']) for v in out_v), out['ms']))
+    return jsonify(out)
+
+
 @app.route('/api/status')
 def status():
     return jsonify({

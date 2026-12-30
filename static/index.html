@@ -156,6 +156,7 @@
   <span class="spacer"></span>
   <span class="badge ok" id="hCheck">回放自检 –</span>
   <button onclick="openCmp()" style="margin-left:8px" title="同一局面, 两副权重各自 decide 一次, 并排看 policy/访问/选点">⚖ 并排对比</button>
+  <button onclick="goFpu()" style="margin-left:6px" title="把当前局面带到 FPU 研究页: KataGo 式未访问子估值 (First Play Urgency) 对照">🧮 FPU 研究</button>
 </header>
 
 <div id="msg"></div>
@@ -1414,6 +1415,14 @@ function updateNodeBar() {
   $('nbD').textContent = S.node.depth;
 }
 
+
+/* ══════════════════════════════════════════════════════════════════
+   跳转 FPU 研究页 (KataGo First Play Urgency 对照)
+   ══════════════════════════════════════════════════════════════════ */
+function goFpu() {
+  const st = curStones().map(s => [s.r, s.c, s.v]);
+  location.href = '/fpu?stones=' + encodeURIComponent(JSON.stringify(st)) + '&player=' + S.player;
+}
 
 /* ══════════════════════════════════════════════════════════════════
    双代并排

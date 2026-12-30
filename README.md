@@ -211,6 +211,30 @@ sims · `跑一次` / `vl 开/关 对照`。走 `POST /api/parallel`，后端调
 - 4 线程实测（it277，400 sims）：vl=0 **12.4 sim/s**（aborts 110 万）vs vl=1 **243.3 sim/s**
 - ⚠️ `vl=0` 在多线程下会忙等（线程抢同一个叶子不停 aborts），慢是正常的 —— 这正是要看的现象
 
+## FPU 研究页 `/fpu`（KataGo First Play Urgency 对照）
+
+主页头 `🧮 FPU 研究` → 自动带上当前局面（`/fpu?stones=...&player=...`）。独立页面，**只改未访问子的 q 初值**，
+不动 `vendor/Gomoku-v0_pt_v24.py`（v24 的未访问子恒 Q=0 = FPU 0）。
+
+- 左侧：摆谱棋盘（左键落子/右键提子 + 撤销清空）+ 参数：`sim` · `R`(=fpuReductionMax) · `rootR` · 父值模式
+  (`avg` 父均值 / `nn` 父NN值 / `blend` 按已访问质量混合)
+- 中侧：**三个变体并排**（A 基线未访问=0 / B FPU R / C FPU R=0 仅换父值），每张卡一片小棋盘（N 热度）+ 着法 /
+  top1 / 熵 / 访问点数 / 只访1次 / **FPU 预置数** / 根 Q；上方 **快照 sim 滑杆**（1,2,5,10,20,40,80,150,300,600,sim）
+  拖动看访问是怎么被"收拢"的；点卡片切换主棋盘热力图
+- 右侧：根节点候选表（P + 各变体 N / Q；未访问但被预置 Q 的用灰斜体标出）+ 选中点三变体的 N/Q/PUCT
+- 左下「FPU 公式」：`pu` / `mass=Σ已访问prior` / `reduction=R·√mass` / `fpuValue=pu−reduction` 与预置点数
+  全部带实际数值；说明 count=0 首次访问会 `q += (v−q)/1 = v` 冲掉预设 ⇒ 只影响"第一次选谁"
+
+示例（it536）局面 = 黑四连、白要挡：`sim=60`
+| | nvis | 只访1次 | top1 | 熵 |
+|---|---|---|---|---|
+| A 基线 (FPU 0) | 58 | 57 | 5% | 4.04 |
+| B FPU R=.2 | 2 | 0 | 83% | 0.45 |
+| C FPU R=0（仅父值） | 2 | 0 | 83% | 0.45 |
+
+> 反过来，轮到**优势方**时（根 v 为正）基线反而集中（Q=0 比正 Q 差 ⇒ 未访问点天然吃亏），
+> 所以要看 FPU 的效果得挑"根 v 明显为负"的局面。理论/参数/源码行号见 `docs/katago-fpu.md`。
+
 ## 四个面板在说什么
 
 | 面板 | 内容 |
@@ -507,6 +531,7 @@ prob 最高值有 90 个并列 → τ=0 的 argmax 退化为"第一个并列点"
 ```
 server.py                     # Flask 后端: 加载被追踪的原模块 + 追踪器 + /api/analyze
 static/index.html             # 单页前端(棋盘/热力图/候选表/公式/模拟轴), 无外部依赖
+static/fpu.html               # FPU 研究页: 三变体并排 + 快照滑杆(自包含, 无外部依赖)
 run.sh                        # 一条命令启动(自动找解释器, 可用环境变量覆盖)
 vendor/Gomoku-v0_*.py         # 冻结的训练脚本快照 —— 被追踪的就是它, 一行未改
 weights/*.pt                  # 演示权重(见上面 ⚠️ 说明)
@@ -539,6 +564,10 @@ docs/                         # 截图
 - `POST /api/positions/save` — `{name,tag,stones[[r,c,v]…],answer[{r,c}…],score,meta}`（同名覆盖）
 - `POST /api/positions/delete` — `{name}`
 - `GET  /api/weights` — 可用权重清单（仓库 `weights/` + 训练目录的 `*.pt`）
+- `POST /api/fpu` — `{stones, player, last_move, sim(≤800), R, root_R, parent_mode(avg|nn|blend), weights?, c_init?, c_base?}`。
+  FPU 对照：同一局面跑 2~4 个变体（默认 基线 / FPU R / FPU R=0），每个变体返回 `snaps[k]{N[225],Q[225],chosen,
+  top1,ent,nvis,ones,preset,tot}`（k ∈ `[1,2,5,10,20,40,80,150,300,600,sim]`）、`P[225]`、`ub[225]`、
+  `fpu_root{pu,mass,red,n_preset}`、`recorded`（末次根预设的三项）。走独立 agent（不碰主树），手写 sim 循环（无噪声）
 - `POST /api/compare` — 传 `{"stones":…,"sim":…,"weights":[A,B],"last_move":[r,c]}`，两副权重各自独立 decide 一次，
   返回各自 `policy/count/q/chosen/v_root/ms` 与 `lm_source`（用独立 agent + `reset_mcts`，不碰主页面的树）
 - 一次请求返回全部轨迹（800 sim ≈ 200KB），前端本地重放 → 拖滑杆零延迟、不重复打网

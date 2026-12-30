@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Gomoku MCTS Lab · FPU 研究</title>
+<style>
+  :root{
+    --bg:#0b1220; --panel:#0f172a; --panel2:#111c33; --line:#26364f; --line2:#334155;
+    --tx:#e2e8f0; --dim:#94a3b8; --dim2:#64748b; --amber:#f59e0b; --cyan:#38bdf8;
+    --green:#34d399; --red:#f87171; --violet:#a78bfa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);
+       font-family:-apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif;font-size:13px}
+  header{display:flex;align-items:center;gap:12px;padding:9px 16px;border-bottom:1px solid var(--line);
+         background:linear-gradient(180deg,#101b31,#0b1220);position:sticky;top:0;z-index:9}
+  header h1{font-size:15px;margin:0;font-weight:700;letter-spacing:.3px}
+  .tag{font-size:11px;color:var(--dim);border:1px solid var(--line2);border-radius:999px;padding:2px 8px}
+  .tag b{color:var(--amber);font-weight:600}
+  .spacer{flex:1}
+  .grid{display:grid;grid-template-columns:480px minmax(360px,1fr) minmax(320px,380px);
+        gap:12px;padding:12px 16px;align-items:start}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px}
+  .card h2{font-size:12px;margin:0 0 8px;color:var(--dim);font-weight:600;letter-spacing:.5px;
+           text-transform:uppercase;display:flex;align-items:center;gap:6px}
+  .card h2 .hint{font-weight:400;text-transform:none;letter-spacing:0;color:var(--dim2);font-size:11px}
+  canvas#board{display:block;width:100%;height:auto;border-radius:8px;cursor:crosshair}
+  .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  button{background:#1e293b;color:var(--tx);border:1px solid var(--line2);border-radius:6px;
+         padding:5px 10px;font-size:12px;cursor:pointer;font-family:inherit}
+  button:hover{background:#27364f;border-color:#4b6187}
+  button.primary{background:#b45309;border-color:#d97706;color:#fff;font-weight:600}
+  button.primary:hover{background:#c2610b}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.sm{font-size:11px;padding:3px 8px}
+  input[type=number],input[type=text],select{background:#1e293b;color:var(--tx);border:1px solid var(--line2);
+         border-radius:6px;padding:4px 6px;font-size:12px;font-family:inherit;width:76px}
+  .ctl{display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;font-size:11.5px;color:var(--dim)}
+  .ctl label{white-space:nowrap}
+  .minis{display:grid;gap:8px}
+  .vcard{border:1px solid var(--line);border-radius:8px;padding:7px 8px;cursor:pointer;background:#0d1526}
+  .vcard.focus{border-color:var(--amber);box-shadow:inset 0 0 0 1px #b45309}
+  .vhead{display:flex;align-items:center;gap:6px;font-size:11.5px;margin-bottom:5px}
+  .vhead .dot{width:9px;height:9px;border-radius:2px;flex:none}
+  .vhead .nm{font-weight:700;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .vhead .st{color:var(--dim2);font-variant-numeric:tabular-nums;margin-left:auto;white-space:nowrap}
+  .vbody{display:flex;gap:8px;align-items:flex-start}
+  .vbody canvas{width:150px;height:auto;border:1px solid var(--line2);border-radius:6px;background:#0a101c;flex:none}
+  .vbody .kv{flex:1;font-size:11px;line-height:1.75;color:var(--dim);
+             display:grid;grid-template-columns:auto 1fr;gap:0 6px;font-variant-numeric:tabular-nums}
+  .kv b{color:var(--tx);font-weight:600}
+  .kv .k{color:var(--dim2)}
+  .vbody .kv em{color:var(--amber);font-style:normal;font-weight:700}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{padding:3px 4px;text-align:right;font-size:11px;border-bottom:1px solid #1b2740}
+  th{color:var(--dim2);font-weight:500;user-select:none;font-size:10px}
+  td.co{text-align:left;color:var(--cyan);font-weight:600}
+  tbody tr{cursor:pointer}
+  tbody tr:hover{background:#16233c}
+  tbody tr.sel{background:#1d2f52;outline:1px solid #4b6187}
+  .candwrap{max-height:330px;overflow-y:auto;overflow-x:hidden;border:1px solid #1b2740;border-radius:8px}
+  .candwrap thead th{position:sticky;top:0;background:#0b1220;z-index:2;box-shadow:0 1px 0 #1b2740}
+  .fml{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.85;
+       color:#cbd5e1;background:#0a101c;border:1px solid #1b2740;border-radius:8px;padding:8px 10px;
+       white-space:pre-wrap;word-break:break-word;font-variant-numeric:tabular-nums}
+  .fml .k{color:var(--dim2)}
+  .fml .v{color:var(--amber);font-weight:700}
+  .fml .g{color:var(--green)} .fml .r{color:var(--red)} .fml .c{color:var(--cyan)}
+  #msg{display:none;margin:0 16px 8px;padding:6px 10px;border-radius:8px;font-size:12px;
+       background:#2a1518;border:1px solid #7f1d1d;color:#fca5a5}
+  .obs{font-size:11.5px;line-height:1.9;color:var(--dim)}
+  .obs b{color:var(--tx);font-weight:600}
+  .obs .warn{color:var(--amber)}
+  input[type=range]{flex:1;accent-color:var(--amber);height:18px}
+  .slabel{font-size:11px;color:var(--dim2);font-variant-numeric:tabular-nums;min-width:66px;text-align:right}
+  .legend{display:flex;gap:12px;font-size:10.5px;color:var(--dim2);margin-top:6px;flex-wrap:wrap}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:middle;margin-right:4px}
+  code{font-family:ui-monospace,monospace;font-size:11px;color:#cbd5e1}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🧮 FPU 研究 <span style="color:var(--dim2);font-weight:400">First Play Urgency · KataGo 式未访问子估值</span></h1>
+  <span class="tag">权重 <b id="hW">…</b></span>
+  <span class="tag">设备 <b id="hD">…</b></span>
+  <span class="spacer"></span>
+  <span class="tag" id="hTime">–</span>
+  <a href="/" style="color:var(--cyan);font-size:12px;text-decoration:none">← 返回主页面</a>
+</header>
+
+<div id="msg"></div>
+
+<div class="grid">
+
+  <!-- 左: 摆谱 -->
+  <div>
+    <div class="card">
+      <h2>主棋盘 <span class="hint">左键落子 · 右键提子 · 点「跑 FPU 对照」</span></h2>
+      <canvas id="board" width="480" height="480"></canvas>
+      <div class="row" style="margin-top:8px">
+        <span style="color:var(--dim2);font-size:11px">轮到的颜色</span>
+        <select id="selPlayer">
+          <option value="1">黑</option>
+          <option value="-1">白</option>
+        </select>
+        <button class="sm" onclick="clearBoard()">清空</button>
+        <button class="sm" onclick="undo()">撤销</button>
+        <span class="spacer"></span>
+        <button class="primary" id="btnRun" onclick="run()">跑 FPU 对照</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span style="color:var(--dim2);font-size:11px">sim</span>
+        <input type="number" id="inSim" value="120" min="1" max="800">
+        <span style="color:var(--dim2);font-size:11px">R</span>
+        <input type="number" id="inR" value="0.2" step="0.05" min="0" max="1">
+        <span style="color:var(--dim2);font-size:11px">rootR</span>
+        <input type="number" id="inRootR" value="0.2" step="0.05" min="0" max="1">
+        <span style="color:var(--dim2);font-size:11px">父值</span>
+        <select id="selMode" style="width:96px">
+          <option value="avg">父均值 (avg)</option>
+          <option value="nn">父NN值 (nn)</option>
+          <option value="blend">已访问质量混合</option>
+        </select>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+
+    <div class="card">
+      <h2>FPU 公式 <span class="hint">KataGo cpp/search/searchexplorehelpers.cpp:265-321</span></h2>
+      <div class="fml" id="fpuFml">跑一次看根节点的现场数值</div>
+    </div>
+  </div>
+
+  <!-- 中: 变体对比 -->
+  <div>
+    <div class="card">
+      <h2>变体对比 <span class="hint">点卡片切换主棋盘热力图</span></h2>
+      <div class="row" style="margin-bottom:8px">
+        <span style="color:var(--dim2);font-size:11px">快照 sim</span>
+        <input type="range" id="rgK" min="0" max="0" value="0" oninput="onK(this.value)">
+        <span class="slabel" id="kLab">–</span>
+      </div>
+      <div class="minis" id="minis"></div>
+      <div class="obs" id="obs" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- 右: 候选表 -->
+  <div>
+    <div class="card">
+      <h2>根节点候选 <span class="hint">按 max N 排 · 点行看该点数值</span></h2>
+      <div class="candwrap"><table id="candTb"></table></div>
+    </div>
+    <div class="card">
+      <h2>选中点数值 <span class="hint">各变体的 N / Q / PUCT</span></h2>
+      <div class="fml" id="ptFml">–</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const N = 15, SZ = 480, SP = 30, SC = (SZ - 2 * SP) / (N - 1);
+const LETTERS = 'ABCDEFGHIJKLMNO';
+const COLORS = ['#94a3b8', '#f59e0b', '#38bdf8', '#a78bfa'];
+const S = { stones: [], player: 1, sim: 120, R: 0.2, rootR: 0.2, mode: 'avg',
+            D: null, kIdx: 0, sel: null, focus: 0 };
+
+const $ = id => document.getElementById(id);
+const coord = (r, c) => LETTERS[c] + (N - r);
+const msg = t => { const m = $('msg'); m.textContent = t; m.style.display = t ? 'block' : 'none'; };
+const curStones = () => S.stones;
+
+function wood(ctx, sz, sp) {
+  const g = ctx.createLinearGradient(0, 0, sz, sz);
+  g.addColorStop(0, '#dcb35c'); g.addColorStop(.5, '#c8a04c'); g.addColorStop(1, '#dcb35c');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, sz, sz);
+  ctx.strokeStyle = '#3a2818'; ctx.lineWidth = 1.2;
+  for (let i = 0; i < N; i++) {
+    const p = sp + i * (sz - 2 * sp) / (N - 1);
+    ctx.beginPath(); ctx.moveTo(sp, p); ctx.lineTo(sz - sp, p); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(p, sp); ctx.lineTo(p, sz - sp); ctx.stroke();
+  }
+  ctx.lineWidth = 2; ctx.strokeRect(sp, sp, sz - 2 * sp, sz - 2 * sp);
+  ctx.fillStyle = '#3a2818';
+  [[3, 3], [3, 7], [3, 11], [7, 3], [7, 7], [7, 11], [11, 3], [11, 7], [11, 11]]
+    .forEach(([r, c]) => { ctx.beginPath();
+      ctx.arc(sp + c * (sz - 2 * sp) / (N - 1), sp + r * (sz - 2 * sp) / (N - 1), 3.2, 0, 7); ctx.fill(); });
+}
+function coords(ctx, sz, sp) {
+  ctx.fillStyle = '#5a3820'; ctx.font = '10px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let i = 0; i < N; i++) {
+    const p = sp + i * (sz - 2 * sp) / (N - 1);
+    ctx.fillText(LETTERS[i], p, sp - 13); ctx.fillText(LETTERS[i], p, sz - sp + 13);
+    ctx.fillText(N - i, sp - 14, p); ctx.fillText(N - i, sz - sp + 14, p);
+  }
+}
+function stone(ctx, x, y, rad, v) {
+  ctx.beginPath(); ctx.arc(x + 1.2, y + 1.2, rad, 0, 7);
+  ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fill();
+  const g = ctx.createRadialGradient(x - rad * .3, y - rad * .3, rad * .1, x, y, rad);
+  if (v === 1) { g.addColorStop(0, '#6b6b6b'); g.addColorStop(.6, '#222'); g.addColorStop(1, '#000'); }
+  else { g.addColorStop(0, '#fff'); g.addColorStop(.6, '#eee'); g.addColorStop(1, '#bbb'); }
+  ctx.beginPath(); ctx.arc(x, y, rad, 0, 7); ctx.fillStyle = g; ctx.fill();
+  ctx.lineWidth = v === 1 ? 0 : .6; ctx.strokeStyle = '#999'; ctx.stroke();
+}
+function heatColor(t) {
+  t = Math.sqrt(Math.max(0, Math.min(1, t)));
+  const a = [125, 211, 252], b = [8, 145, 178];
+  return `rgba(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(',')},${0.10 + 0.62 * t})`;
+}
+const HEAT_FLOOR = 0.05;
+function qColor(q) {
+  const t = Math.max(-1, Math.min(1, q)), m = Math.abs(t);
+  return t >= 0 ? `rgba(52,211,153,${0.10 + 0.62 * m})` : `rgba(248,113,113,${0.10 + 0.62 * m})`;
+}
+
+/* ── 快照访问 ── */
+const snapList = () => S.D ? S.D.snap_list : [];
+const snapAt = (vi, kIdx) => {
+  const D = S.D; if (!D) return null;
+  const v = D.variants[vi]; if (!v) return null;
+  const k = String(snapList()[Math.min(kIdx, snapList().length - 1)]);
+  return v.snaps[k] || null;
+};
+const occSet = () => { const s = new Set(); curStones().forEach(x => s.add(x.r * N + x.c)); return s; };
+
+/* ── 主棋盘 ── */
+function drawMain() {
+  const cv = $('board'), ctx = cv.getContext('2d');
+  wood(ctx, SZ, SP); coords(ctx, SZ, SP);
+  const occ = occSet();
+  if (S.D) {
+    const sn = snapAt(S.focus, S.kIdx);
+    if (sn) {
+      let mx = 0; for (let i = 0; i < 225; i++) mx = Math.max(mx, sn.N[i]);
+      for (let i = 0; i < 225; i++) {
+        if (occ.has(i) || !sn.N[i]) continue;
+        const t = mx > 0 ? sn.N[i] / mx : 0;
+        if (t < HEAT_FLOOR) continue;
+        const r = (i / N) | 0, c = i % N;
+        const x = SP + c * SC, y = SP + r * SC;
+        ctx.fillStyle = heatColor(t);
+        ctx.fillRect(x - SC * .42, y - SC * .42, SC * .84, SC * .84);
+      }
+    }
+  }
+  for (const s of curStones()) {
+    stone(ctx, SP + s.c * SC, SP + s.r * SC, SC * .44, s.v);
+    ctx.fillStyle = s.v === 1 ? '#cfcfcf' : '#333';
+    ctx.font = `bold ${SC * .42}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(s.n, SP + s.c * SC, SP + s.r * SC + .5);
+  }
+  if (S.D) {
+    // 所有变体的 chosen 都标出来: 焦点变体画大圈, 其余画小圈
+    const tail = np5();
+    S.D.variants.forEach((v, vi) => {
+      const sn = snapAt(vi, S.kIdx); if (!sn) return;
+      const [r, c] = sn.chosen; if (occ.has(r * N + c)) return;
+      const x = SP + c * SC, y = SP + r * SC;
+      ctx.strokeStyle = COLORS[vi % COLORS.length]; ctx.lineWidth = vi === S.focus ? 2.6 : 1.3;
+      ctx.beginPath(); ctx.arc(x, y, SC * (vi === S.focus ? .46 : .30), 0, 7); ctx.stroke();
+      if (vi === S.focus) {
+        ctx.fillStyle = COLORS[vi % COLORS.length];
+        ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(tail[vi], x, y - SC * .62);
+      }
+    });
+  }
+  if (S.sel) {
+    const [r, c] = S.sel;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2;
+    ctx.strokeRect(SP + c * SC - SC * .48, SP + r * SC - SC * .48, SC * .96, SC * .96);
+  }
+}
+const np5 = () => ['A', 'B', 'C', 'D'];
+
+/* ── 小棋盘 ── */
+function drawMini(cv, vi, sn) {
+  const ctx = cv.getContext('2d'), sz = cv.width, sp = 12, sc = (sz - 2 * sp) / (N - 1);
+  ctx.fillStyle = '#0a101c'; ctx.fillRect(0, 0, sz, sz);
+  ctx.strokeStyle = '#1e2b44'; ctx.lineWidth = .7;
+  for (let i = 0; i < N; i++) {
+    const p = sp + i * sc;
+    ctx.beginPath(); ctx.moveTo(sp, p); ctx.lineTo(sz - sp, p); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(p, sp); ctx.lineTo(p, sz - sp); ctx.stroke();
+  }
+  const occ = occSet();
+  let mx = 0; for (let i = 0; i < 225; i++) mx = Math.max(mx, sn.N[i]);
+  for (let i = 0; i < 225; i++) {
+    if (occ.has(i) || !sn.N[i]) continue;
+    const t = mx > 0 ? sn.N[i] / mx : 0;
+    if (t < HEAT_FLOOR) continue;
+    const r = (i / N) | 0, c = i % N;
+    ctx.fillStyle = heatColor(t);
+    ctx.fillRect(sp + c * sc - sc * .42, sp + r * sc - sc * .42, sc * .84, sc * .84);
+  }
+  // 未访问但被 FPU 预置了值的点 (q != 0 且 N == 0): 画极小点
+  for (let i = 0; i < 225; i++) {
+    if (occ.has(i) || sn.N[i] > 0 || !sn.Q[i]) continue;
+    const r = (i / N) | 0, c = i % N;
+    ctx.fillStyle = 'rgba(148,163,184,.35)';
+    ctx.fillRect(sp + c * sc - 1, sp + r * sc - 1, 2, 2);
+  }
+  for (const s of curStones()) {
+    ctx.beginPath(); ctx.arc(sp + s.c * sc, sp + s.r * sc, sc * .38, 0, 7);
+    ctx.fillStyle = s.v === 1 ? '#111' : '#f1f5f9'; ctx.fill();
+    ctx.strokeStyle = '#334155'; ctx.lineWidth = .6; ctx.stroke();
+  }
+  const [r, c] = sn.chosen;
+  ctx.strokeStyle = COLORS[vi % COLORS.length]; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(sp + c * sc, sp + r * sc, sc * .48, 0, 7); ctx.stroke();
+}
+
+/* ── 渲染 ── */
+function renderAll() {
+  drawMain();
+  renderVariants();
+  renderCand();
+  renderFml();
+  renderObs();
+}
+
+function renderVariants() {
+  const box = $('minis');
+  if (!S.D) { box.innerHTML = '<div style="color:var(--dim2);font-size:11.5px">摆好子，点「跑 FPU 对照」</div>'; return; }
+  const sl = snapList();
+  $('rgK').max = sl.length - 1;
+  $('kLab').textContent = `${sl[S.kIdx]} / ${S.D.sim}`;
+  box.style.gridTemplateColumns = '1fr';
+  let h = '';
+  S.D.variants.forEach((v, vi) => {
+    const sn = snapAt(vi, S.kIdx);
+    const ch = sn ? coord(sn.chosen[0], sn.chosen[1]) : '–';
+    h += `<div class="vcard ${vi === S.focus ? 'focus' : ''}" onclick="setFocus(${vi})">
+      <div class="vhead"><span class="dot" style="background:${COLORS[vi % COLORS.length]}"></span>
+        <span class="nm">${np5()[vi]} · ${v.name || v.key}</span>
+        <span class="st">${ch} · top1 ${sn ? (sn.top1 * 100).toFixed(0) : '-'}% · nvis ${sn ? sn.nvis : '-'}</span></div>
+      <div class="vbody"><canvas id="m${vi}" width="150" height="150"></canvas>
+        <div class="kv">
+          <span class="k">着法</span><b>${ch}</b>
+          <span class="k">top1</span><b>${sn ? (sn.top1 * 100).toFixed(1) + '%' : '-'}</b>
+          <span class="k">熵</span><b>${sn ? sn.ent.toFixed(2) : '-'}</b>
+          <span class="k">访问点数</span><b>${sn ? sn.nvis : '-'}</b>
+          <span class="k">只访1次</span><b>${sn ? sn.ones : '-'}</b>
+          <span class="k">FPU预置</span><b>${sn ? sn.preset : '-'}</b>
+          <span class="k">R / rootR</span><b>${v.fpu ? `${v.R} / ${v.root_R}` : '关'}</b>
+          <span class="k">根Q</span><em>${sn ? meanQ(sn) : '-'}</em>
+        </div></div></div>`;
+  });
+  box.innerHTML = h;
+  S.D.variants.forEach((v, vi) => { const sn = snapAt(vi, S.kIdx); if (sn) drawMini($('m' + vi), vi, sn); });
+}
+function meanQ(sn) {
+  let s = 0, t = 0;
+  for (let i = 0; i < 225; i++) { if (sn.N[i] > 0) { s += sn.Q[i] * sn.N[i]; t += sn.N[i]; } }
+  return t > 0 ? (s / t).toFixed(3) : '–';
+}
+function setFocus(vi) { S.focus = vi; renderAll(); }
+function onK(v) { S.kIdx = parseInt(v, 10) || 0; renderAll(); }
+
+function candRows() {
+  // 候选: 任一变体 N>0 的点 + 有 P 的点(前若干) ; 按 max N 排, 同分按 P
+  const D = S.D, occ = occSet(), P = D.variants[0].P;
+  const rows = [];
+  for (let i = 0; i < 225; i++) {
+    if (occ.has(i)) continue;
+    let mxN = 0;
+    D.variants.forEach(v => { const sn = snapAt(D.variants.indexOf(v), S.kIdx); if (sn) mxN = Math.max(mxN, sn.N[i]); });
+    if (mxN === 0 && P[i] < 0.01) continue;
+    rows.push(i);
+  }
+  rows.sort((a, b) => {
+    const nOf = i => Math.max(...S.D.variants.map((v, vi) => { const sn = snapAt(vi, S.kIdx); return sn ? sn.N[i] : 0; }));
+    return (nOf(b) - nOf(a)) || (P[b] - P[a]);
+  });
+  return rows.slice(0, 40);
+}
+
+function renderCand() {
+  const tb = $('candTb');
+  if (!S.D) { tb.innerHTML = ''; return; }
+  const D = S.D, V = D.variants, occ = occSet();
+  let h = '<thead><tr><th style="text-align:left">点</th><th>P</th>';
+  V.forEach((v, vi) => { h += `<th style="color:${COLORS[vi % COLORS.length]}">${np5()[vi]}·N</th>`; });
+  V.forEach((v, vi) => { h += `<th style="color:${COLORS[vi % COLORS.length]}">${np5()[vi]}·Q</th>`; });
+  h += '</tr></thead><tbody>';
+  const rows = candRows();
+  for (const i of rows) {
+    const r = (i / N) | 0, c = i % N;
+    const sel = S.sel && S.sel[0] === r && S.sel[1] === c;
+    h += `<tr class="${sel ? 'sel' : ''}" onclick="pick(${r},${c})"><td class="co">${coord(r, c)}</td>
+      <td>${D.variants[0].P[i].toFixed(3)}</td>`;
+    V.forEach((v, vi) => { const sn = snapAt(vi, S.kIdx); h += `<td>${sn ? sn.N[i] : '-'}</td>`; });
+    V.forEach((v, vi) => {
+      const sn = snapAt(vi, S.kIdx);
+      const q = sn ? sn.Q[i] : null;
+      const unv = sn && sn.N[i] === 0 && q !== 0;
+      h += `<td style="${unv ? 'color:var(--dim2);font-style:italic' : ''}">${q === null ? '-' : q.toFixed(3)}</td>`;
+    });
+    h += '</tr>';
+  }
+  h += '</tbody>';
+  tb.innerHTML = h;
+}
+
+function pick(r, c) { S.sel = [r, c]; renderAll(); }
+
+function renderFml() {
+  const D = S.D;
+  if (!D) { $('fpuFml').textContent = '跑一次看根节点的现场数值'; $('ptFml').textContent = '–'; return; }
+  const v2 = D.variants.find(v => v.fpu) || D.variants[1] || D.variants[0];
+  const fr = v2.fpu_root || {}, rec = v2.recorded || {};
+  const sfx = D.sim;
+  $('fpuFml').innerHTML =
+    `<span class="k"># KataGo  searchexplorehelpers.cpp:265-321  ·  本页只改"未访问子"的 q 初值，不动 v24 源码</span>\n` +
+    `<span class="k">parentUtility</span>  pu    = <span class="v">${fr.pu != null ? fr.pu.toFixed(4) : '–'}</span>` +
+    `  <span class="k">← 父节点回传均值（模式 ${D.parent_mode}）</span>\n` +
+    `<span class="k">policyProbMassVisited</span>  mass = <span class="v">${fr.mass != null ? fr.mass.toFixed(4) : '–'}</span>` +
+    `  <span class="k">← 已访问子节点的 prior 之和</span>\n` +
+    `<span class="k">reduction</span> = R·√mass = ${v2.fpu ? v2.root_R : 0}·√${fr.mass != null ? fr.mass.toFixed(4) : '–'}` +
+    ` = <span class="g">${fr.red != null ? fr.red.toFixed(4) : '–'}</span>\n` +
+    `<span class="k">fpuValue</span> = pu − reduction = <span class="v">${(fr.pu != null && fr.red != null) ? (fr.pu - fr.red).toFixed(4) : '–'}</span>` +
+    `   <span class="k">→ 写到 ${fr.n_preset != null ? fr.n_preset : '–'} 个未访问点</span>\n` +
+    `<span class="k">注</span> count=0 首次访问会 q += (v−q)/1 = v 冲掉预设 ⇒ 只影响"第一次选谁"` +
+    (rec.red != null ? `\n<span class="k">末次根预设</span> pu=${rec.pu} mass=${rec.mass} red=${rec.red} 点=${rec.n_preset}` : '');
+  // 选中点
+  if (!S.sel) { $('ptFml').textContent = '在候选表里点一个点'; return; }
+  const [r, c] = S.sel, i = r * N + c;
+  let h = `<span class="c">${coord(r, c)}</span>  (r=${r}, c=${c})   P=<span class="v">${D.variants[0].P[i].toFixed(4)}</span>\n`;
+  D.variants.forEach((v, vi) => {
+    const sn = snapAt(vi, S.kIdx);
+    const n = sn ? sn.N[i] : 0, q = sn ? sn.Q[i] : 0;
+    const ub = v.ub ? v.ub[i] : null;
+    const tag = n === 0 && q !== 0 ? ' ←FPU预设' : (n === 0 ? ' 未访问' : '');
+    h += `<span style="color:${COLORS[vi % COLORS.length]}">${np5()[vi]}</span> ${v.name}\n` +
+         `   N=<b>${n}</b>  Q=<b>${q.toFixed(4)}</b>  ub(PUCT)=<b>${ub === null ? '-' : ub}</b>${tag}\n`;
+  });
+  const coef = coefAt(snapList()[S.kIdx]);
+  h += `<span class="k">ub = q + coef·P ;  coef=(c_init+log1p((1+N)/c_base))·√N/(1+count)</span>\n` +
+       `<span class="k">此 sim=${snapList()[S.kIdx]} 时 coef≈${coef.toFixed(3)}</span>`;
+  $('ptFml').innerHTML = h;
+}
+function coefAt(k) {
+  const D = S.D, c = D.c || { c_init: 1.25, c_base: 19652 };
+  return (c.c_init + Math.log1p((1 + k) / c.c_base)) * Math.sqrt(k) / (1 + 0);
+}
+
+function renderObs() {
+  const D = S.D, el = $('obs');
+  if (!D) { el.innerHTML = ''; return; }
+  const sl = snapList(), k = sl[S.kIdx];
+  const parts = [];
+  D.variants.forEach((v, vi) => {
+    const sn = snapAt(vi, S.kIdx);
+    parts.push(`<span style="color:${COLORS[vi % COLORS.length]}">${np5()[vi]}</span> ` +
+      `着法 <b>${coord(sn.chosen[0], sn.chosen[1])}</b> · 熵 ${sn.ent.toFixed(2)} · 访问点 ${sn.nvis} · 只访1次 ${sn.ones}`);
+  });
+  let diff = '';
+  if (D.variants.length >= 2) {
+    const a = snapAt(0, S.kIdx).chosen.join(','), b = snapAt(1, S.kIdx).chosen.join(',');
+    if (a !== b) diff = `　<span class="warn">A 与 B 着法不同</span>`;
+  }
+  el.innerHTML = `sim <b>${k}</b> / ${D.sim}　R=<b>${D.R}</b> rootR=<b>${D.root_R}</b> 父值=<b>${D.parent_mode}</b><br>` +
+    parts.join('<br>') + diff +
+    `<br><span style="color:var(--dim2)">耗时 ${D.ms} ms · 权重 ${D.weights} · 骰子噪声关闭 · 逐 sim 记账所以没有温度采样</span>`;
+}
+
+/* ── 交互 ── */
+$('board').addEventListener('click', e => {
+  const r = hit(e); if (r.r < 0) return;
+  if (curStones().some(s => s.r === r.r && s.c === r.c)) return;
+  S.stones.push({ r: r.r, c: r.c, v: S.player, n: S.stones.length + 1 });
+  S.player = -S.player; $('selPlayer').value = S.player;
+  invalidate();
+});
+$('board').addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const pt = hit(e); if (pt.r < 0) return;
+  const idx = S.stones.findIndex(s => s.r === pt.r && s.c === pt.c);
+  if (idx < 0) return;
+  S.player = S.stones[idx].v;
+  S.stones.splice(idx, 1); S.stones.forEach((s, j) => s.n = j + 1);
+  $('selPlayer').value = S.player;
+  invalidate();
+});
+function hit(e) {
+  const cv = $('board'), rect = cv.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (SZ / rect.width), my = (e.clientY - rect.top) * (SZ / rect.height);
+  let best = 1e9, br = -1, bc = -1;
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const d = Math.hypot(mx - (SP + c * SC), my - (SP + r * SC));
+    if (d < best) { best = d; br = r; bc = c; }
+  }
+  return best < SC * .62 ? { r: br, c: bc } : { r: -1, c: -1 };
+}
+function invalidate() { S.D = null; S.sel = null; msg(''); renderAll(); }
+function clearBoard() { S.stones = []; S.player = 1; $('selPlayer').value = 1; invalidate(); }
+function undo() {
+  if (!S.stones.length) return;
+  const s = S.stones.pop(); S.player = s.v; $('selPlayer').value = S.player; invalidate();
+}
+$('selPlayer').addEventListener('change', e => { S.player = parseInt(e.target.value, 10); });
+
+async function run() {
+  const cur = curStones();
+  $('btnRun').disabled = true; $('btnRun').textContent = '搜索中…';
+  msg('');
+  const body = {
+    stones: cur.map(s => [s.r, s.c, s.v]), player: S.player,
+    sim: Math.max(1, Math.min(800, parseInt($('inSim').value, 10) || 120)),
+    R: parseFloat($('inR').value) || 0, root_R: parseFloat($('inRootR').value) || 0,
+    parent_mode: $('selMode').value,
+    last_move: cur.length ? [cur[cur.length - 1].r, cur[cur.length - 1].c] : null,
+  };
+  try {
+    const r = await fetch('/api/fpu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const D = await r.json();
+    if (!D.ok) { msg(D.error || '失败'); return; }
+    if (D.terminal) { msg(D.msg || '终局'); S.D = null; renderAll(); return; }
+    S.D = D; S.kIdx = D.snap_list.length - 1; S.focus = 0;
+    S.sel = D.variants[0].snaps[String(D.sim)].chosen.slice();
+    $('hTime').textContent = `${D.ms} ms`;
+    $('hW').textContent = D.weights;
+    renderAll();
+  } catch (e) { msg('请求失败: ' + e); }
+  finally { $('btnRun').disabled = false; $('btnRun').textContent = '跑 FPU 对照'; }
+}
+
+/* 从 URL 带入局面: /fpu?stones=[[r,c,v],..]&player=-1 */
+(async () => {
+  try {
+    const s = await (await fetch('/api/status')).json();
+    $('hW').textContent = s.weights; $('hD').textContent = s.device;
+  } catch (e) { }
+  const q = new URLSearchParams(location.search);
+  if (q.get('stones')) {
+    try {
+      const st = JSON.parse(q.get('stones'));
+      S.stones = st.map((x, i) => ({ r: x[0], c: x[1], v: x[2], n: i + 1 }));
+      S.player = q.get('player') ? parseInt(q.get('player'), 10) : (S.stones.length ? -S.stones[S.stones.length - 1].v : 1);
+      $('selPlayer').value = S.player;
+    } catch (e) { msg('URL 局面解析失败'); }
+  }
+  $('legend').innerHTML =
+    `<span><i style="background:#38bdf8"></i>N 热度(访问次数)</span>
+     <span><i style="background:#f59e0b;border-radius:50%"></i>焦点变体的选点</span>
+     <span>小棋盘里的灰点 = 未访问但被 FPU 预置了值</span>`;
+  renderAll();
+})();
+</script>
+</body>
+</html>
