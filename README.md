@@ -232,6 +232,8 @@ sims · `跑一次` / `vl 开/关 对照`。走 `POST /api/parallel`，后端调
 | B FPU R=.2 | 2 | 0 | 83% | 0.45 |
 | C FPU R=0（仅父值） | 2 | 0 | 83% | 0.45 |
 
+![fpu page](docs/fpu-page.png)
+
 > 反过来，轮到**优势方**时（根 v 为正）基线反而集中（Q=0 比正 Q 差 ⇒ 未访问点天然吃亏），
 > 所以要看 FPU 的效果得挑"根 v 明显为负"的局面。理论/参数/源码行号见 `docs/katago-fpu.md`。
 
